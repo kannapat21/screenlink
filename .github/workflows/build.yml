@@ -53,7 +53,9 @@ jobs:
           ./uxplay.exe -h | head -3 || true
 
       - name: Collect engine (UxPlay + GStreamer)
-        run: python packaging/collect_engine.py --uxplay uxplay-src/build/uxplay.exe --prefix /ucrt64
+        run: |
+          python packaging/collect_engine.py --uxplay uxplay-src/build/uxplay.exe --prefix /ucrt64
+          ls packaging/engine/bin | head -50; ls packaging/engine/lib/gstreamer-1.0
 
       - uses: actions/setup-python@v5
         with:
@@ -67,11 +69,9 @@ jobs:
           Copy-Item LICENSE dist/ScreenLink/
           Compress-Archive -Path dist/ScreenLink -DestinationPath dist/ScreenLink-windows.zip
 
-      - name: Smoke test (engine starts and prints help)
+      - name: Smoke test (bundled engine runs with bundled GStreamer)
         shell: pwsh
-        run: |
-          $env:GST_PLUGIN_SYSTEM_PATH = "$PWD\dist\ScreenLink\_internal\engine\lib\gstreamer-1.0"
-          & "dist\ScreenLink\_internal\engine\bin\uxplay.exe" -h | Select-Object -First 5
+        run: python packaging/smoke_engine.py dist/ScreenLink/_internal/engine
 
       - name: Installer
         shell: pwsh
@@ -85,7 +85,7 @@ jobs:
             dist/ScreenLink-windows.zip
 
   macos:
-    runs-on: macos-14   # Apple Silicon
+    runs-on: macos-latest   # Apple Silicon
     steps:
       - uses: actions/checkout@v4
       - name: Dependencies
@@ -107,10 +107,10 @@ jobs:
           python -m pip install -r requirements.txt
           pyinstaller packaging/screenlink.spec --noconfirm
           codesign --force --deep --sign - dist/ScreenLink.app
-      - name: Smoke test (engine starts and prints help)
+      - name: Smoke test (bundled engine runs with bundled GStreamer)
         run: |
           ENGINE=$(find dist/ScreenLink.app -path '*engine/bin/uxplay' | head -1)
-          GST_PLUGIN_SYSTEM_PATH="$(dirname "$ENGINE")/../lib/gstreamer-1.0" "$ENGINE" -h | head -5
+          python packaging/smoke_engine.py "$(dirname "$(dirname "$ENGINE")")"
       - name: DMG
         run: hdiutil create -volname ScreenLink -srcfolder dist/ScreenLink.app -ov -format UDZO dist/ScreenLink-macos.dmg
       - uses: actions/upload-artifact@v4

@@ -48,19 +48,22 @@ def plugin_file(plugdir: Path, name: str):
 
 
 # ---------------------------------------------------------------- Windows ----
-def win_deps(binary: Path, prefix: Path):
-    """DLLs from the MSYS2 prefix that `binary` needs (recursively, via ldd)."""
-    out = run(["ldd", str(binary)])
-    deps = []
-    for line in out.splitlines():
-        m = re.search(r"=>\s+(\S+)", line)
-        if not m:
-            continue
-        path = m.group(1)
-        # ldd prints MSYS paths like /ucrt64/bin/libfoo.dll
-        if path.lower().startswith(str(prefix).lower() + "/bin/"):
-            deps.append(Path(run(["cygpath", "-w", path]).strip()))
-    return deps
+def win_deps(binary: Path, bindir: Path, seen: set):
+    """DLLs from the MSYS2 bin dir that `binary` imports, recursively (objdump -p)."""
+    found = []
+    todo = [binary]
+    while todo:
+        f = todo.pop()
+        out = run(["objdump", "-p", str(f)])
+        for name in re.findall(r"DLL Name:\s*(\S+)", out):
+            cand = bindir / name
+            key = name.lower()
+            if key in seen or not cand.exists():
+                continue          # system DLL (kernel32, ucrtbase, ...) or already taken
+            seen.add(key)
+            found.append(cand)
+            todo.append(cand)
+    return found
 
 
 def collect_windows(args, out: Path):
@@ -85,11 +88,12 @@ def collect_windows(args, out: Path):
         else:
             print(f"  (plugin not available: {name})")
     seen = set()
+    bindir = win_prefix / "bin"
     for f in files:
-        for dll in win_deps(f, prefix):
-            if dll.name.lower() not in seen:
-                seen.add(dll.name.lower())
-                shutil.copy2(dll, out / "bin")
+        for dll in win_deps(f, bindir, seen):
+            shutil.copy2(dll, out / "bin")
+    if not seen:
+        sys.exit("no DLLs collected - objdump not working?")
     # the scanner looks for DLLs next to itself
     for dll in (out / "bin").glob("*.dll"):
         shutil.copy2(dll, out / "libexec" / "gstreamer-1.0")
