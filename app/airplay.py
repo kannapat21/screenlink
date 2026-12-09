@@ -65,8 +65,9 @@ def engine_env(exe: Path):
 
 
 class AirPlayEngine:
-    def __init__(self, rtp_port: int, on_log=None):
+    def __init__(self, rtp_port: int, audio_port: int, on_log=None):
         self.rtp_port = rtp_port
+        self.audio_port = audio_port
         self.on_log = on_log or (lambda line: None)
         self.proc: subprocess.Popen | None = None
         self.settings: dict = {}
@@ -116,8 +117,9 @@ class AirPlayEngine:
              "-key", str(data_dir() / "airplay-key.pem")]
         if s.get("codec") == "hevc" or h > 1080:
             a.append("-h265")
-        if not s.get("audio", True):
-            a += ["-as", "0"]
+        # audio comes to us too (decoded PCM, sent the moment it is decoded) so the app
+        # can play it in step with the picture instead of UxPlay's own delayed output
+        a += ["-artp", f"pt=96 ! udpsink host=127.0.0.1 port={self.audio_port} sync=false"]
         if s.get("pin"):
             a += ["-pin", str(s["pin"])]
         return a

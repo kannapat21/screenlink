@@ -6,7 +6,7 @@ import threading
 import time
 
 import av
-from PySide6.QtCore import QObject, QRect, Qt, Signal
+from PySide6.QtCore import QObject, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter
 from PySide6.QtWidgets import QWidget
 
@@ -27,6 +27,7 @@ class Decoder(QObject):
         self._frames = 0
         self._t = time.monotonic()
         self._waiting_key = True
+        self.decode_ms = 5.0
         threading.Thread(target=self._run, daemon=True).start()
 
     def submit(self, codec, data, key):
@@ -58,12 +59,15 @@ class Decoder(QObject):
                 if not key:
                     continue
                 self._waiting_key = False
+            t0 = time.monotonic()
             try:
                 frames = self.ctx.decode(av.Packet(data))
             except av.FFmpegError:
                 continue
             for f in frames:
                 self._emit(f)
+            # moving average of how long decode + scaling takes (part of the video path)
+            self.decode_ms = 0.9 * self.decode_ms + 0.1 * (time.monotonic() - t0) * 1000
 
     def _emit(self, f):
         tw, th = self.target
@@ -94,6 +98,7 @@ class VideoWidget(QWidget):
         self.overlay_title = ""
         self.overlay_lines: list[str] = []
         self.banner = ""
+        self.delay_ms = 0                  # hold frames back to line up with the audio
         self.setMinimumSize(320, 240)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         decoder.frame_ready.connect(self._on_frame)
@@ -105,6 +110,16 @@ class VideoWidget(QWidget):
 
     def _on_frame(self, img, sw, sh):
         img.setDevicePixelRatio(self.devicePixelRatioF())
+        if self.delay_ms >= 1:
+            t = QTimer(self)
+            t.setSingleShot(True)
+            t.setTimerType(Qt.TimerType.PreciseTimer)
+            t.timeout.connect(lambda: (self._show(img), t.deleteLater()))
+            t.start(int(round(self.delay_ms)))
+        else:
+            self._show(img)
+
+    def _show(self, img):
         self.img = img
         self.update()
 

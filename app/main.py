@@ -14,17 +14,18 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QPushButton,
-                               QToolButton, QVBoxLayout, QWidget)
+                               QSlider, QToolButton, QVBoxLayout, QWidget)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from airplay import AirPlayEngine, base_dir, data_dir  # noqa: E402
 from i18n import default_lang, tr  # noqa: E402
+from audio import AudioPlayer  # noqa: E402
 from rtp import RtpReceiver  # noqa: E402
 from video import Decoder, VideoWidget  # noqa: E402
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 DEFAULTS = {"name": "ScreenLink", "resolution": "1080p", "fps": 60, "codec": "h264",
-            "audio": True, "lang": default_lang()}
+            "audio": True, "av_offset": 0, "lang": default_lang()}
 
 STYLE = """
 QMainWindow, QWidget#root { background: #0e1116; }
@@ -85,7 +86,9 @@ class MainWindow(QMainWindow):
         self.src_size = (0, 0)
         self.decoder.frame_ready.connect(lambda img, w, h: setattr(self, "src_size", (w, h)))
         self.rtp = self._open_rtp()
-        self.engine = AirPlayEngine(self.rtp.port, on_log=self.log_line.emit)
+        self.audio = self._open_audio()
+        self.audio.enabled = bool(self.s["audio"])
+        self.engine = AirPlayEngine(self.rtp.port, self.audio.port, on_log=self.log_line.emit)
         self.no_engine = no_engine
         self.had_video = False
         self.lost_since = None
@@ -110,6 +113,30 @@ class MainWindow(QMainWindow):
             except OSError:
                 continue
         raise SystemExit("cannot open a local UDP port")
+
+    def _open_audio(self):
+        for port in (57660, 57661, 57662, 0):
+            try:
+                a = AudioPlayer(port)
+                a.port = a.sock.getsockname()[1]
+                return a
+            except OSError:
+                continue
+        raise SystemExit("cannot open a local UDP port")
+
+    def _update_sync(self):
+        """Line the picture up with the sound.
+
+        Both streams reach us the instant the iPhone sends them. The sound then spends
+        jitter-buffer + sound-card time before it is heard, the picture only its decode
+        time, so the picture is held back by the difference. The user's offset moves
+        the sound later (+) or earlier (-) on top of that."""
+        user = float(self.s.get("av_offset", 0))
+        playing_audio = self.audio.enabled and self.audio.stream is not None
+        audio_path = self.audio.path_latency_ms if playing_audio else 0.0
+        rel = audio_path - self.decoder.decode_ms - user     # how much later video must be
+        self.video.delay_ms = max(0.0, rel)
+        self.audio.set_extra_delay(max(0.0, -rel) if playing_audio else 0.0)
 
     # -- UI --------------------------------------------------------------------------
     def _build_ui(self):
@@ -208,6 +235,29 @@ class MainWindow(QMainWindow):
         form.addRow(self.codec_hint)
         v.addLayout(form)
         v.addWidget(self.audio_chk)
+        self.audio_chk.toggled.connect(self._audio_toggled)
+
+        self.sync_title = QLabel()
+        v.addWidget(self.sync_title)
+        row = QHBoxLayout()
+        self.sync_slider = QSlider(Qt.Orientation.Horizontal)
+        self.sync_slider.setRange(-300, 300)
+        self.sync_slider.setSingleStep(5)
+        self.sync_slider.setPageStep(20)
+        self.sync_slider.setValue(int(self.s.get("av_offset", 0)))
+        self.sync_slider.valueChanged.connect(self._offset_changed)
+        self.sync_slider.sliderReleased.connect(self._save_offset)
+        row.addWidget(self.sync_slider, 1)
+        self.sync_value = QLabel()
+        self.sync_value.setMinimumWidth(64)
+        row.addWidget(self.sync_value)
+        self.sync_reset = QToolButton()
+        self.sync_reset.setText("0")
+        self.sync_reset.clicked.connect(lambda: (self.sync_slider.setValue(0), self._save_offset()))
+        row.addWidget(self.sync_reset)
+        v.addLayout(row)
+        self.sync_hint = QLabel(objectName="hint", wordWrap=True)
+        v.addWidget(self.sync_hint)
 
         self.apply_btn = QPushButton(objectName="primary")
         self.apply_btn.clicked.connect(self._apply)
@@ -243,11 +293,29 @@ class MainWindow(QMainWindow):
         self.codec_hint.setText(self.t("codec_hint"))
         self.audio_chk.setText(self.t("audio"))
         self.apply_btn.setText(self.t("apply"))
+        self.sync_title.setText(self.t("sync"))
+        self.sync_hint.setText(self.t("sync_hint"))
+        self._offset_changed(self.sync_slider.value())
         self.apply_note.setText(self.t("apply_note"))
         self.fw_note.setText(self.t("firewall"))
         self.log_btn.setText(self.t("log"))
         self.about.setText(f"ScreenLink {APP_VERSION} · " + self.t("about"))
         self._tick()
+
+    def _audio_toggled(self, on):
+        self.s["audio"] = bool(on)
+        self.audio.enabled = bool(on)
+        if not on:
+            self.audio.jb.clear()
+        self.store.save()
+
+    def _offset_changed(self, v):
+        self.s["av_offset"] = int(v)
+        self.sync_value.setText(f"{v:+d} ms" if v else "0 ms")
+        self._update_sync()
+
+    def _save_offset(self):
+        self.store.save()
 
     def _lang_changed(self):
         self.s["lang"] = self.lang_box.currentData()
@@ -257,7 +325,7 @@ class MainWindow(QMainWindow):
     def _apply(self):
         self.s.update(name=self.name_edit.text().strip() or "ScreenLink",
                       resolution=self.res_box.currentData(), fps=self.fps_box.currentData(),
-                      codec=self.codec_box.currentData(), audio=self.audio_chk.isChecked())
+                      codec=self.codec_box.currentData())
         self.store.save()
         self.had_video = False
         self.video.clear()
@@ -297,6 +365,7 @@ class MainWindow(QMainWindow):
         self.log_view.appendPlainText(line)
 
     def _tick(self):
+        self._update_sync()
         name = self.s["name"]
         now = time.monotonic()
         live = self.rtp.last_packet and now - self.rtp.last_packet < 1.0
@@ -331,7 +400,9 @@ class MainWindow(QMainWindow):
                                [self.t("how1"), self.t("how2"), self.t("how3", name=name), "", self.t("how4")])
 
     def closeEvent(self, e):
+        self.store.save()
         self.engine.stop()
+        self.audio.stop()
         self.rtp.stop()
         super().closeEvent(e)
 

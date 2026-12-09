@@ -1,3 +1,4 @@
 PySide6-Essentials>=6.7
 av>=13
+sounddevice>=0.4.6
 pyinstaller>=6.6
