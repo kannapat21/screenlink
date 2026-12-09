@@ -1,0 +1,133 @@
+# Builds ready-to-use ScreenLink apps:
+#   Windows: ScreenLink-Setup-x.y.z.exe (installer) + ScreenLink-windows.zip (portable)
+#   macOS:   ScreenLink-macos.dmg (Apple Silicon)
+# Each build compiles UxPlay (GPL-3.0) and bundles it with the GStreamer pieces it needs,
+# so end users install nothing else.
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  # UxPlay 1.74 (master): has a built-in mDNS responder, so Windows needs no Bonjour install.
+  UXPLAY_REPO: https://github.com/FDH2/UxPlay.git
+  UXPLAY_REF: 3af5c2367ee966968195a76e4494d4a540ec00ed
+  SCREENLINK_VERSION: "2.0.0"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-libplist
+            mingw-w64-ucrt-x86_64-gstreamer
+            mingw-w64-ucrt-x86_64-gst-plugins-base
+            mingw-w64-ucrt-x86_64-gst-plugins-good
+            mingw-w64-ucrt-x86_64-gst-plugins-bad
+            mingw-w64-ucrt-x86_64-gst-libav
+            mingw-w64-ucrt-x86_64-python
+
+      - name: Build UxPlay
+        run: |
+          git clone "$UXPLAY_REPO" uxplay-src
+          cd uxplay-src && git checkout "$UXPLAY_REF"
+          mkdir build && cd build
+          cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release
+          ninja
+          ./uxplay.exe -h | head -3 || true
+
+      - name: Collect engine (UxPlay + GStreamer)
+        run: python packaging/collect_engine.py --uxplay uxplay-src/build/uxplay.exe --prefix /ucrt64
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build app
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements.txt
+          pyinstaller packaging/screenlink.spec --noconfirm
+          Copy-Item LICENSE dist/ScreenLink/
+          Compress-Archive -Path dist/ScreenLink -DestinationPath dist/ScreenLink-windows.zip
+
+      - name: Smoke test (engine starts and prints help)
+        shell: pwsh
+        run: |
+          $env:GST_PLUGIN_SYSTEM_PATH = "$PWD\dist\ScreenLink\_internal\engine\lib\gstreamer-1.0"
+          & "dist\ScreenLink\_internal\engine\bin\uxplay.exe" -h | Select-Object -First 5
+
+      - name: Installer
+        shell: pwsh
+        run: iscc packaging\windows\ScreenLink.iss
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScreenLink-windows
+          path: |
+            dist/ScreenLink-Setup-*.exe
+            dist/ScreenLink-windows.zip
+
+  macos:
+    runs-on: macos-14   # Apple Silicon
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: brew install cmake pkg-config openssl@3 libplist gstreamer
+      - name: Build UxPlay
+        run: |
+          git clone "$UXPLAY_REPO" uxplay-src
+          cd uxplay-src && git checkout "$UXPLAY_REF"
+          mkdir build && cd build
+          cmake .. -DCMAKE_BUILD_TYPE=Release
+          make -j"$(sysctl -n hw.ncpu)"
+      - name: Collect engine (UxPlay + GStreamer, relocatable)
+        run: python3 packaging/collect_engine.py --uxplay uxplay-src/build/uxplay --prefix "$(brew --prefix)"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build app
+        run: |
+          python -m pip install -r requirements.txt
+          pyinstaller packaging/screenlink.spec --noconfirm
+          codesign --force --deep --sign - dist/ScreenLink.app
+      - name: Smoke test (engine starts and prints help)
+        run: |
+          ENGINE=$(find dist/ScreenLink.app -path '*engine/bin/uxplay' | head -1)
+          GST_PLUGIN_SYSTEM_PATH="$(dirname "$ENGINE")/../lib/gstreamer-1.0" "$ENGINE" -h | head -5
+      - name: DMG
+        run: hdiutil create -volname ScreenLink -srcfolder dist/ScreenLink.app -ov -format UDZO dist/ScreenLink-macos.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScreenLink-macos
+          path: dist/ScreenLink-macos.dmg
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/**/*

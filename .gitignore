@@ -1,0 +1,6 @@
+packaging/engine/
+build/
+dist/
+__pycache__/
+*.pyc
+uxplay-src/

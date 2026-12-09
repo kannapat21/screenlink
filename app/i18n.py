@@ -1,0 +1,74 @@
+import locale
+
+TH = {
+    "waiting": "รอ iPhone เชื่อมต่อ",
+    "streaming": "กำลังแสดงภาพ",
+    "lost": "การเชื่อมต่อหลุด",
+    "engine_missing": "ไม่พบตัวรับ AirPlay ในแอป",
+    "engine_error": "ตัวรับ AirPlay มีปัญหา กำลังเริ่มใหม่…",
+    "how_title": "สะท้อนจอ iPhone มาที่นี่",
+    "how1": "1. ให้ iPhone กับคอมอยู่ Wi‑Fi วงเดียวกัน",
+    "how2": "2. บน iPhone ปัดเปิด ศูนย์ควบคุม → แตะ \"การสะท้อนหน้าจอ\"",
+    "how3": "3. เลือก \"{name}\" แล้วภาพจะขึ้นที่หน้าต่างนี้ทันที",
+    "how4": "ใน OBS ใช้ Window Capture จับหน้าต่างนี้ (ดับเบิลคลิกภาพ = เต็มจอ)",
+    "lost_banner": "หลุดการเชื่อมต่อ ถ้าภาพไม่กลับมาเองใน 5 วิ ให้แตะ การสะท้อนหน้าจอ → {name} อีกครั้ง (ไม่ต้องจับคู่ใหม่)",
+    "settings": "ตั้งค่า",
+    "name": "ชื่อที่แสดงบน iPhone",
+    "resolution": "ความละเอียด",
+    "res_hint": "1440p / 4K ใช้ H.265 อัตโนมัติ (iPhone ต้องรองรับ)",
+    "fps": "เฟรมเรต",
+    "codec": "การบีบอัด",
+    "codec_hint": "H.265 คมกว่าที่บิตเรตเท่ากัน",
+    "audio": "ส่งเสียงจาก iPhone ออกลำโพงคอม",
+    "language": "ภาษา",
+    "apply": "บันทึก",
+    "apply_note": "หลังบันทึก ต้องแตะ การสะท้อนหน้าจอ → เลือกเครื่องนี้อีกครั้ง",
+    "clean": "ซ่อนแถบ (สำหรับ OBS)",
+    "log": "บันทึกการทำงาน",
+    "fps_label": "{fps:.0f} fps",
+    "about": "ScreenLink ใช้ UxPlay (GPL-3.0) เป็นตัวรับ AirPlay",
+    "firewall": "ถ้า Windows ถามเรื่อง Firewall ให้กด \"อนุญาต\" ทั้งเครือข่ายส่วนตัว",
+}
+
+EN = {
+    "waiting": "Waiting for iPhone",
+    "streaming": "Mirroring",
+    "lost": "Connection lost",
+    "engine_missing": "AirPlay engine not found in this build",
+    "engine_error": "AirPlay engine problem, restarting…",
+    "how_title": "Mirror your iPhone here",
+    "how1": "1. Put the iPhone and this computer on the same Wi‑Fi",
+    "how2": "2. On the iPhone open Control Center → tap \"Screen Mirroring\"",
+    "how3": "3. Pick \"{name}\" and the picture appears in this window",
+    "how4": "In OBS use Window Capture on this window (double-click = fullscreen)",
+    "lost_banner": "Connection lost. If it doesn't come back in 5 s, tap Screen Mirroring → {name} again (no re-pairing)",
+    "settings": "Settings",
+    "name": "Name shown on the iPhone",
+    "resolution": "Resolution",
+    "res_hint": "1440p / 4K use H.265 automatically (iPhone must support it)",
+    "fps": "Frame rate",
+    "codec": "Codec",
+    "codec_hint": "H.265 is sharper at the same bitrate",
+    "audio": "Play iPhone audio on this computer",
+    "language": "Language",
+    "apply": "Save",
+    "apply_note": "After saving, tap Screen Mirroring → this computer again",
+    "clean": "Hide bars (for OBS)",
+    "log": "Activity log",
+    "fps_label": "{fps:.0f} fps",
+    "about": "ScreenLink uses UxPlay (GPL-3.0) as its AirPlay engine",
+    "firewall": "If Windows asks about the firewall, click \"Allow\" for private networks",
+}
+
+
+def default_lang():
+    try:
+        loc = (locale.getlocale()[0] or "").lower()
+    except Exception:
+        loc = ""
+    return "th" if loc.startswith("th") else "en"
+
+
+def tr(lang, key, **kw):
+    s = (TH if lang == "th" else EN).get(key) or EN.get(key, key)
+    return s.format(**kw) if kw else s
