@@ -30,6 +30,8 @@ COMMON_PLUGINS = [
     "videoparsersbad", "videoconvertscale", "videoconvert", "videoscale", "autodetect",
     "audioconvert", "audioresample", "audioparsers", "volume", "audiorate",
     "libav",                                                           # avdec_aac (AAC-ELD), h264/h265 fallback
+    # elements named in UxPlay's own pipelines (renderers/*.c)
+    "level", "videofilter", "imagefreeze", "pango", "isomp4", "matroska",
 ]
 WIN_PLUGINS = ["wasapi", "wasapi2", "directsound", "d3d11", "d3d12"]
 MAC_PLUGINS = ["osxaudio", "applemedia", "osxvideo"]
@@ -132,6 +134,10 @@ def collect_macos(args, out: Path):
 
     roots = [(Path(args.uxplay), out / "bin" / "uxplay", "@executable_path/../lib")]
     scanner = prefix / "libexec" / "gstreamer-1.0" / "gst-plugin-scanner"
+    if not scanner.exists():
+        hits = sorted((prefix / "Cellar" / "gstreamer").glob("*/libexec/gstreamer-1.0/gst-plugin-scanner"))
+        scanner = hits[-1] if hits else scanner
+    print("plugin scanner:", scanner, scanner.exists())
     if scanner.exists():
         roots.append((scanner, out / "libexec" / "gstreamer-1.0" / "gst-plugin-scanner",
                       "@executable_path/../../lib"))
