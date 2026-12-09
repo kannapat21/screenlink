@@ -19,7 +19,7 @@ env:
   # UxPlay 1.74 (master): has a built-in mDNS responder, so Windows needs no Bonjour install.
   UXPLAY_REPO: https://github.com/FDH2/UxPlay.git
   UXPLAY_REF: 3af5c2367ee966968195a76e4494d4a540ec00ed
-  SCREENLINK_VERSION: "2.1.0"
+  SCREENLINK_VERSION: "2.1.1"
 
 jobs:
   windows:
@@ -53,8 +53,9 @@ jobs:
           git clone "$UXPLAY_REPO" uxplay-src
           cd uxplay-src && git checkout "$UXPLAY_REF"
           mkdir build && cd build
-          cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release
-          ninja
+          cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release -DNO_MARCH_NATIVE=ON   # portable: no CPU-specific instructions
+          ninja -v > ninja.log
+          if grep -q "march=native" ninja.log; then echo "march=native still used"; exit 1; fi
           ./uxplay.exe -h | head -3 || true
 
       - name: Collect engine (UxPlay + GStreamer)
@@ -76,6 +77,8 @@ jobs:
 
       - name: Smoke test (bundled engine runs with bundled GStreamer)
         shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
         run: python packaging/smoke_engine.py dist/ScreenLink/_internal/engine
 
       - name: Installer
@@ -100,7 +103,7 @@ jobs:
           git clone "$UXPLAY_REPO" uxplay-src
           cd uxplay-src && git checkout "$UXPLAY_REF"
           mkdir build && cd build
-          cmake .. -DCMAKE_BUILD_TYPE=Release
+          cmake .. -DCMAKE_BUILD_TYPE=Release -DNO_MARCH_NATIVE=ON
           make -j"$(sysctl -n hw.ncpu)"
       - name: Collect engine (UxPlay + GStreamer, relocatable)
         run: python3 packaging/collect_engine.py --uxplay uxplay-src/build/uxplay --prefix "$(brew --prefix)"

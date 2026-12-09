@@ -52,7 +52,7 @@ if sys.platform == "darwin":
         bundle_identifier="app.screenlink.receiver",
         info_plist={
             "CFBundleDisplayName": "ScreenLink",
-            "CFBundleShortVersionString": "2.1.0",
+            "CFBundleShortVersionString": "2.1.1",
             "NSHighResolutionCapable": True,
             "NSLocalNetworkUsageDescription": "ScreenLink receives AirPlay screen mirroring from your iPhone.",
             "NSMicrophoneUsageDescription": "Not used. ScreenLink only plays audio.",

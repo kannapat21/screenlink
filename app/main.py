@@ -14,7 +14,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QPushButton,
-                               QSlider, QToolButton, QVBoxLayout, QWidget)
+                               QScrollArea, QSlider, QToolButton, QVBoxLayout, QWidget)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from airplay import AirPlayEngine, base_dir, data_dir  # noqa: E402
@@ -23,7 +23,7 @@ from audio import AudioPlayer  # noqa: E402
 from rtp import RtpReceiver  # noqa: E402
 from video import Decoder, VideoWidget  # noqa: E402
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 DEFAULTS = {"name": "ScreenLink", "resolution": "1080p", "fps": 60, "codec": "h264",
             "audio": True, "av_offset": 0, "lang": default_lang()}
 
@@ -196,7 +196,6 @@ class MainWindow(QMainWindow):
 
     def _build_panel(self):
         panel = QFrame(objectName="panel")
-        panel.setFixedWidth(320)
         v = QVBoxLayout(panel)
         v.setContentsMargins(18, 16, 18, 16)
         v.setSpacing(10)
@@ -269,16 +268,29 @@ class MainWindow(QMainWindow):
         v.addWidget(self.fw_note)
 
         self.log_btn = QToolButton(checkable=True)
-        v.addWidget(self.log_btn)
+        self.copy_log_btn = QToolButton()
+        self.copy_log_btn.clicked.connect(self._copy_log)
+        logrow = QHBoxLayout()
+        logrow.addWidget(self.log_btn)
+        logrow.addWidget(self.copy_log_btn)
+        logrow.addStretch(1)
+        v.addLayout(logrow)
         self.log_view = QPlainTextEdit(readOnly=True)
         self.log_view.setMaximumBlockCount(400)
+        self.log_view.setMinimumHeight(220)
         self.log_view.setVisible(False)
         self.log_btn.toggled.connect(self.log_view.setVisible)
         v.addWidget(self.log_view, 1)
         v.addStretch(0)
         self.about = QLabel(objectName="hint", wordWrap=True)
         v.addWidget(self.about)
-        return panel
+        scroll = QScrollArea()
+        scroll.setWidget(panel)
+        scroll.setWidgetResizable(True)
+        scroll.setFixedWidth(340)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        return scroll
 
     def t(self, key, **kw):
         return tr(self.s["lang"], key, **kw)
@@ -299,8 +311,14 @@ class MainWindow(QMainWindow):
         self.apply_note.setText(self.t("apply_note"))
         self.fw_note.setText(self.t("firewall"))
         self.log_btn.setText(self.t("log"))
+        self.copy_log_btn.setText(self.t("copy_log"))
         self.about.setText(f"ScreenLink {APP_VERSION} · " + self.t("about"))
         self._tick()
+
+    def _copy_log(self):
+        QApplication.clipboard().setText(f"ScreenLink {APP_VERSION} ({sys.platform})\n" + self.log_view.toPlainText())
+        self.copy_log_btn.setText(self.t("copied"))
+        QTimer.singleShot(1500, lambda: self.copy_log_btn.setText(self.t("copy_log")))
 
     def _audio_toggled(self, on):
         self.s["audio"] = bool(on)
@@ -375,6 +393,11 @@ class MainWindow(QMainWindow):
             state, text = "streaming", self.t("streaming")
         elif not self.no_engine and not self.engine.available():
             state, text = "error", self.t("engine_missing")
+        elif not self.no_engine and self.engine.crash_code is not None:
+            state, text = "error", self.t("engine_crash")
+            if not self.settings_btn.isChecked():       # show the details once
+                self.settings_btn.setChecked(True)
+                self.log_btn.setChecked(True)
         elif not self.no_engine and self.engine.last_error and not self.engine.running():
             state, text = "error", self.t("engine_error")
         elif self.had_video:
@@ -396,6 +419,11 @@ class MainWindow(QMainWindow):
         else:
             self.stats.setText("")
         self.video.set_banner(self.t("lost_banner", name=name) if state == "lost" else "")
+        if state == "error" and not self.no_engine and self.engine.crash_code is not None:
+            from airplay import explain_exit
+            self.video.set_overlay(self.t("engine_crash"),
+                                   [self.t("engine_crash_hint"), explain_exit(self.engine.crash_code)])
+            return
         self.video.set_overlay(self.t("how_title"),
                                [self.t("how1"), self.t("how2"), self.t("how3", name=name), "", self.t("how4")])
 

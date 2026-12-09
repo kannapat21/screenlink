@@ -75,6 +75,9 @@ class AirPlayEngine:
         self.log = collections.deque(maxlen=400)
         self.client_connected = False     # best-effort, from UxPlay's log lines
         self.last_error = ""
+        self.crash_code = None            # set when the engine keeps crashing at start
+        self._started_at = 0.0
+        self._quick_exits = 0
         self._want = False
         self._lock = threading.Lock()
         threading.Thread(target=self._watchdog, daemon=True).start()
@@ -87,6 +90,8 @@ class AirPlayEngine:
         with self._lock:
             self.settings = dict(settings)
             self._want = True
+            self.crash_code = None
+            self._quick_exits = 0
             self._kill()
             self._spawn()
 
@@ -141,6 +146,7 @@ class AirPlayEngine:
             self.proc = None
             return
         self.last_error = ""
+        self._started_at = time.monotonic()
         self._emit(f"AirPlay engine started: {' '.join(self.args()[1:])}")
         threading.Thread(target=self._reader, args=(self.proc,), daemon=True).start()
 
@@ -180,10 +186,35 @@ class AirPlayEngine:
             with self._lock:
                 if self._want and self.proc is not None and self.proc.poll() is not None:
                     code = self.proc.returncode
-                    self._emit(f"AirPlay engine exited (code {code}), restarting")
+                    quick = time.monotonic() - self._started_at < 15
+                    self._quick_exits = self._quick_exits + 1 if quick else 0
+                    self._emit(f"AirPlay engine exited (code {code} = {explain_exit(code)})")
                     self.last_error = f"exit {code}"
+                    if self._quick_exits >= 4:
+                        # crashing on start every time: stop the loop and tell the user why
+                        self.crash_code = code
+                        self._want = False
+                        self.proc = None
+                        self._emit("AirPlay engine keeps crashing at start - stopped retrying")
+                        continue
                     time.sleep(backoff)
                     backoff = min(backoff * 2, 10)
                     self._spawn()
                 elif self.running():
                     backoff = 1.0
+
+
+KNOWN_EXITS = {
+    0xC000001D: "illegal CPU instruction (engine built for a newer CPU)",
+    0xC0000135: "a required DLL is missing",
+    0xC0000139: "a DLL entry point is missing (wrong DLL version)",
+    0xC0000005: "access violation (crash)",
+    0xC0000409: "stack buffer overrun (crash)",
+}
+
+
+def explain_exit(code):
+    if code is None:
+        return "?"
+    u = code & 0xFFFFFFFF
+    return KNOWN_EXITS.get(u, f"0x{u:08X}")
