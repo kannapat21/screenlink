@@ -17,6 +17,7 @@ exe = root / "bin" / ("uxplay.exe" if os.name == "nt" else "uxplay")
 cases = [
     {"name": "ScreenLink", "resolution": "1080p", "fps": 60, "codec": "h264", "audio": True},
     {"name": "Gun's PC", "resolution": "4k", "fps": 30, "codec": "hevc", "audio": True},
+    {"name": "คอม Gun", "resolution": "720p", "fps": 60, "codec": "h264", "audio": False},
 ]
 ok = True
 for settings in cases:
@@ -24,7 +25,7 @@ for settings in cases:
     eng.rtp_port, eng.audio_port, eng.exe, eng.settings = 57650, 57660, exe, settings
     cmd = eng.args()
     print("\n=== ", " ".join(cmd[1:]), flush=True)
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=airplay.engine_env(exe),
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=airplay.engine_env(exe), cwd=str(tmp),
                          stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
     time.sleep(8)
     alive = p.poll() is None
@@ -41,5 +42,8 @@ for settings in cases:
     for l in bad:
         print("PROBLEM:", l)
     ok = ok and alive and not bad
-print("key file written:", list(tmp.iterdir()))
+files = [f.name for f in tmp.iterdir()]
+print("files written:", files)
+if "airplay-key.pem" not in files:
+    print("PROBLEM: identity key was not written"); ok = False
 sys.exit(0 if ok else 1)

@@ -64,6 +64,15 @@ def engine_env(exe: Path):
     return env
 
 
+def key_arg() -> str:
+    """Path of the receiver identity file as given to uxplay. On Windows uxplay gets its
+    arguments in the ANSI code page, so a profile folder with Thai (or other non-ASCII)
+    letters becomes "????" and the key cannot be written. Then we pass a relative name;
+    the engine is always started with data_dir() as its working folder."""
+    full = str(data_dir() / "airplay-key.pem")
+    return full if full.isascii() else "airplay-key.pem"
+
+
 class AirPlayEngine:
     def __init__(self, rtp_port: int, audio_port: int, on_log=None):
         self.rtp_port = rtp_port
@@ -109,6 +118,9 @@ class AirPlayEngine:
         w, h = RESOLUTIONS.get(s.get("resolution", "1080p"), (1920, 1080))
         fps = 30 if int(s.get("fps", 60)) == 30 else 60
         name = (s.get("name") or "ScreenLink").strip()[:40] or "ScreenLink"
+        if sys.platform == "win32":
+            # uxplay.exe reads its arguments in the ANSI code page: non-ASCII turns into "?"
+            name = "".join(c for c in name if c.isascii()).strip() or "ScreenLink"
         a = [str(self.exe),
              "-n", name, "-nh",
              # hand decrypted video to our in-app decoder instead of a GStreamer window
@@ -119,7 +131,7 @@ class AirPlayEngine:
              # notice a vanished phone after 5 s (default 15) so it can reconnect sooner
              "-reset", "5",
              # same identity every launch: the iPhone keeps recognising this receiver
-             "-key", str(data_dir() / "airplay-key.pem")]
+             "-key", key_arg()]
         if s.get("codec") == "hevc" or h > 1080:
             a.append("-h265")
         # audio comes to us too (decoded PCM, sent the moment it is decoded) so the app
@@ -138,7 +150,7 @@ class AirPlayEngine:
             flags = subprocess.CREATE_NO_WINDOW
         try:
             self.proc = subprocess.Popen(self.args(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                         stdin=subprocess.DEVNULL, env=engine_env(self.exe),
+                                         stdin=subprocess.DEVNULL, env=engine_env(self.exe), cwd=str(data_dir()),
                                          creationflags=flags, bufsize=1, text=True,
                                          encoding="utf-8", errors="replace")
         except OSError as e:
