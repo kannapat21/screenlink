@@ -73,9 +73,14 @@ class Decoder(QObject):
         tw, th = self.target
         sw, sh = f.width, f.height
         scale = min(tw / sw, th / sh) if sw and sh else 1
+        if abs(scale - 1) < 0.03:
+            scale = 1                     # 1:1 pixels: no resampling blur at all
         w = max(2, int(sw * scale) & ~1)
         h = max(2, int(sh * scale) & ~1)
-        rgb = f.reformat(width=w, height=h, format="rgb24", interpolation="BILINEAR")
+        # AREA keeps text crisp when shrinking; BICUBIC is sharper than bilinear when enlarging
+        # (bicubic only up to ~1080p output: above that it costs too much time per frame)
+        interp = "AREA" if scale < 1 else ("BICUBIC" if w * h <= 2_200_000 else "BILINEAR")
+        rgb = f.reformat(width=w, height=h, format="rgb24", interpolation=interp)
         plane = rgb.planes[0]
         buf = bytes(plane)
         img = QImage(buf, w, h, plane.line_size, QImage.Format.Format_RGB888).copy()

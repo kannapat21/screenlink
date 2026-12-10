@@ -15,6 +15,8 @@ import threading
 import time
 from pathlib import Path
 
+from netinfo import choose_ip, mdns_probe
+
 RESOLUTIONS = {"720p": (1280, 720), "1080p": (1920, 1080), "1440p": (2560, 1440), "4k": (3840, 2160)}
 
 
@@ -85,6 +87,8 @@ class AirPlayEngine:
         self.client_connected = False     # best-effort, from UxPlay's log lines
         self.last_error = ""
         self.crash_code = None            # set when the engine keeps crashing at start
+        self.lan = None                   # (adapter name, IPv4) we announce on
+        self.mdns_ok = None               # result of the Bonjour self-check
         self._started_at = 0.0
         self._quick_exits = 0
         self._want = False
@@ -113,14 +117,18 @@ class AirPlayEngine:
         return self.proc is not None and self.proc.poll() is None
 
     # -- internals -------------------------------------------------------------
+    def advertised_name(self):
+        name = (self.settings.get("name") or "ScreenLink").strip()[:40] or "ScreenLink"
+        if sys.platform == "win32":
+            # uxplay.exe reads its arguments in the ANSI code page: non-ASCII turns into "?"
+            name = "".join(c for c in name if c.isascii()).strip() or "ScreenLink"
+        return name
+
     def args(self):
         s = self.settings
         w, h = RESOLUTIONS.get(s.get("resolution", "1080p"), (1920, 1080))
         fps = 30 if int(s.get("fps", 60)) == 30 else 60
-        name = (s.get("name") or "ScreenLink").strip()[:40] or "ScreenLink"
-        if sys.platform == "win32":
-            # uxplay.exe reads its arguments in the ANSI code page: non-ASCII turns into "?"
-            name = "".join(c for c in name if c.isascii()).strip() or "ScreenLink"
+        name = self.advertised_name()
         a = [str(self.exe),
              "-n", name, "-nh",
              # hand decrypted video to our in-app decoder instead of a GStreamer window
@@ -148,9 +156,19 @@ class AirPlayEngine:
         flags = 0
         if sys.platform == "win32":
             flags = subprocess.CREATE_NO_WINDOW
+        env = engine_env(self.exe)
+        try:
+            self.lan = choose_ip(self.settings.get("network"))
+        except Exception:
+            self.lan = None
+        if self.lan:
+            # tell the engine which adapter to announce itself on: its own guess takes
+            # the first adapter with a gateway, which may be a VPN or the wrong card
+            env["SCREENLINK_MDNS_IPV4"] = self.lan[1]
+        self.mdns_ok = None
         try:
             self.proc = subprocess.Popen(self.args(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                         stdin=subprocess.DEVNULL, env=engine_env(self.exe), cwd=str(data_dir()),
+                                         stdin=subprocess.DEVNULL, env=env, cwd=str(data_dir()),
                                          creationflags=flags, bufsize=1, text=True,
                                          encoding="utf-8", errors="replace")
         except OSError as e:
@@ -160,7 +178,31 @@ class AirPlayEngine:
         self.last_error = ""
         self._started_at = time.monotonic()
         self._emit(f"AirPlay engine started: {' '.join(self.args()[1:])}")
+        if self.lan:
+            self._emit(f"network: {self.lan[0] or '?'} {self.lan[1]}")
         threading.Thread(target=self._reader, args=(self.proc,), daemon=True).start()
+        threading.Thread(target=self._self_check, args=(self.proc,), daemon=True).start()
+
+    def _self_check(self, p):
+        """Confirm the engine really answers 'who offers AirPlay?' on the network."""
+        time.sleep(3)
+        for _ in range(2):
+            if p is not self.proc or p.poll() is not None:
+                return
+            try:
+                names = mdns_probe(self.lan[1] if self.lan else None)
+            except Exception as e:
+                self._emit(f"mDNS self-check error: {e}")
+                return
+            if p is not self.proc:
+                return
+            mine = self.advertised_name()
+            self.mdns_ok = mine in names
+            self._emit(f"mDNS self-check: {'OK' if self.mdns_ok else 'NO ANSWER'} "
+                       f"(seen: {', '.join(names) or 'none'})")
+            if self.mdns_ok:
+                return
+            time.sleep(5)
 
     def _kill(self):
         p, self.proc = self.proc, None

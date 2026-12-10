@@ -8,6 +8,7 @@ from pathlib import Path
 root = Path(sys.argv[1]).resolve()                 # .../engine
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 import airplay                                       # noqa: E402
+import netinfo                                       # noqa: E402
 
 # user profile folders with spaces / non-ASCII are common on Windows
 tmp = Path(tempfile.mkdtemp(prefix="Screen Link ทดสอบ "))
@@ -25,9 +26,17 @@ for settings in cases:
     eng.rtp_port, eng.audio_port, eng.exe, eng.settings = 57650, 57660, exe, settings
     cmd = eng.args()
     print("\n=== ", " ".join(cmd[1:]), flush=True)
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=airplay.engine_env(exe), cwd=str(tmp),
+    env = airplay.engine_env(exe)
+    lan = netinfo.choose_ip(None)
+    print("adapters:", netinfo.lan_candidates(), "-> chosen:", lan, flush=True)
+    if lan:
+        env["SCREENLINK_MDNS_IPV4"] = lan[1]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=str(tmp),
                          stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
-    time.sleep(8)
+    time.sleep(4)
+    seen = netinfo.mdns_probe(lan[1] if lan else None, timeout=4)
+    answered = eng.advertised_name() in seen
+    print(f"mDNS query for AirPlay receivers -> {seen}; ours ({eng.advertised_name()!r}) answered: {answered}", flush=True)
     alive = p.poll() is None
     code = p.returncode
     p.terminate()
@@ -41,7 +50,12 @@ for settings in cases:
     print("engine alive after 8 s:", alive, "" if alive else f"(exit code {code})")
     for l in bad:
         print("PROBLEM:", l)
-    ok = ok and alive and not bad
+    if "mDNS: advertising on" not in out:
+        print("PROBLEM: engine did not report its mDNS adapter (patch missing?)")
+        ok = False
+    if not answered:
+        print("PROBLEM: engine did not answer the Bonjour query: an iPhone would not see it")
+    ok = ok and alive and not bad and answered
 files = [f.name for f in tmp.iterdir()]
 print("files written:", files)
 if "airplay-key.pem" not in files:

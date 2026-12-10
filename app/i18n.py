@@ -33,7 +33,14 @@ TH = {
     "copied": "คัดลอกแล้ว",
     "fps_label": "{fps:.0f} fps",
     "about": "ScreenLink ใช้ UxPlay (GPL-3.0) เป็นตัวรับ AirPlay",
-    "firewall": "ถ้า Windows ถามเรื่อง Firewall ให้กด \"อนุญาต\" ทั้งเครือข่ายส่วนตัว",
+    "network": "เครือข่ายที่ให้ iPhone มองเห็น",
+    "network_auto": "อัตโนมัติ (แนะนำ)",
+    "network_hint": "ถ้าคอมมีหลายการ์ดเครือข่าย/VPN ให้เลือกตัวที่ต่อ Wi‑Fi เดียวกับ iPhone",
+    "fw_fix": "แก้ปัญหา iPhone มองไม่เห็น (Firewall)",
+    "net_ok": "✓ เครื่องนี้ประกาศตัวบนเครือข่ายแล้ว ({ip})",
+    "net_bad": "⚠ ตัวรับยังไม่ตอบบนเครือข่าย ({ip}) ลองเลือกเครือข่ายอื่นใน ตั้งค่า",
+    "net_fw": "ถ้า iPhone ยังไม่เห็นชื่อนี้: ตั้งค่า → \"แก้ปัญหา iPhone มองไม่เห็น\" แล้วกด Yes",
+    "firewall": "ปุ่มด้านบนจะอนุญาตตัวรับ AirPlay ใน Windows Firewall ทุกประเภทเครือข่าย (Wi‑Fi บ้านมักถูกตั้งเป็น \"สาธารณะ\")",
 }
 
 EN = {
@@ -69,7 +76,14 @@ EN = {
     "copied": "Copied",
     "fps_label": "{fps:.0f} fps",
     "about": "ScreenLink uses UxPlay (GPL-3.0) as its AirPlay engine",
-    "firewall": "If Windows asks about the firewall, click \"Allow\" for private networks",
+    "network": "Network the iPhone is on",
+    "network_auto": "Automatic (recommended)",
+    "network_hint": "If this PC has several adapters or a VPN, pick the one on the iPhone's Wi‑Fi",
+    "fw_fix": "Fix: iPhone can't see this PC (Firewall)",
+    "net_ok": "✓ This computer is announcing itself on the network ({ip})",
+    "net_bad": "⚠ The receiver isn't answering on the network ({ip}). Try another network in Settings",
+    "net_fw": "If the iPhone still doesn't list it: Settings → \"Fix: iPhone can't see this PC\" and press Yes",
+    "firewall": "The button above allows the AirPlay engine through Windows Firewall on every network type (home Wi‑Fi is often set to \"Public\")",
 }
 
 

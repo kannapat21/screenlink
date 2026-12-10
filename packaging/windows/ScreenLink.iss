@@ -2,7 +2,7 @@
 ; Built by CI:  iscc packaging\windows\ScreenLink.iss
 #define AppVersion GetEnv("SCREENLINK_VERSION")
 #if AppVersion == ""
-  #define AppVersion "2.1.1"
+  #define AppVersion "2.2.0"
 #endif
 
 [Setup]
@@ -37,9 +37,13 @@ Name: "{autoprograms}\ScreenLink"; Filename: "{app}\ScreenLink.exe"
 Name: "{autodesktop}\ScreenLink"; Filename: "{app}\ScreenLink.exe"; Tasks: desktopicon
 
 [Run]
-; Allow the AirPlay engine through Windows Firewall (private networks) so the
-; iPhone can find this PC without a firewall prompt.
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""ScreenLink AirPlay"" dir=in action=allow program=""{app}\_internal\engine\bin\uxplay.exe"" profile=private,domain enable=yes"; Flags: runhidden
+; Allow the AirPlay engine through Windows Firewall on EVERY network type: Windows
+; marks most home Wi-Fi as "Public", where a private-only rule silently blocks the
+; iPhone. First remove old rules for the engine, incl. "block" rules Windows creates
+; when someone pressed Cancel on the firewall prompt.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\_internal\engine\bin\uxplay.exe"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""ScreenLink AirPlay"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""ScreenLink AirPlay"" dir=in action=allow program=""{app}\_internal\engine\bin\uxplay.exe"" profile=any enable=yes"; Flags: runhidden
 Filename: "{app}\ScreenLink.exe"; Description: "Open ScreenLink"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]

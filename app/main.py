@@ -22,10 +22,11 @@ from i18n import default_lang, tr  # noqa: E402
 from audio import AudioPlayer  # noqa: E402
 from rtp import RtpReceiver  # noqa: E402
 from video import Decoder, VideoWidget  # noqa: E402
+import netinfo  # noqa: E402
 
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.2.0"
 DEFAULTS = {"name": "ScreenLink", "resolution": "1080p", "fps": 60, "codec": "h264",
-            "audio": True, "av_offset": 0, "lang": default_lang()}
+            "audio": True, "av_offset": 0, "network": "auto", "lang": default_lang()}
 
 STYLE = """
 QMainWindow, QWidget#root { background: #0e1116; }
@@ -222,8 +223,10 @@ class MainWindow(QMainWindow):
         self.codec_box.setCurrentIndex(0 if self.s["codec"] == "h264" else 1)
         self.audio_chk = QCheckBox()
         self.audio_chk.setChecked(bool(self.s["audio"]))
+        self.net_box = QComboBox()
+        self._fill_networks()
 
-        self.lbl = {k: QLabel() for k in ("name", "resolution", "fps", "codec")}
+        self.lbl = {k: QLabel() for k in ("name", "resolution", "fps", "codec", "network")}
         self.res_hint = QLabel(objectName="hint", wordWrap=True)
         self.codec_hint = QLabel(objectName="hint", wordWrap=True)
         form.addRow(self.lbl["name"], self.name_edit)
@@ -232,6 +235,9 @@ class MainWindow(QMainWindow):
         form.addRow(self.lbl["fps"], self.fps_box)
         form.addRow(self.lbl["codec"], self.codec_box)
         form.addRow(self.codec_hint)
+        form.addRow(self.lbl["network"], self.net_box)
+        self.net_hint = QLabel(objectName="hint", wordWrap=True)
+        form.addRow(self.net_hint)
         v.addLayout(form)
         v.addWidget(self.audio_chk)
         self.audio_chk.toggled.connect(self._audio_toggled)
@@ -263,6 +269,10 @@ class MainWindow(QMainWindow):
         v.addWidget(self.apply_btn)
         self.apply_note = QLabel(objectName="hint", wordWrap=True)
         v.addWidget(self.apply_note)
+        self.fw_btn = QPushButton()
+        self.fw_btn.setVisible(sys.platform == "win32")
+        self.fw_btn.clicked.connect(self._fix_firewall)
+        v.addWidget(self.fw_btn)
         self.fw_note = QLabel(objectName="hint", wordWrap=True)
         self.fw_note.setVisible(sys.platform == "win32")
         v.addWidget(self.fw_note)
@@ -310,6 +320,9 @@ class MainWindow(QMainWindow):
         self._offset_changed(self.sync_slider.value())
         self.apply_note.setText(self.t("apply_note"))
         self.fw_note.setText(self.t("firewall"))
+        self.fw_btn.setText(self.t("fw_fix"))
+        self.net_hint.setText(self.t("network_hint"))
+        self.net_box.setItemText(0, self.t("network_auto"))
         self.log_btn.setText(self.t("log"))
         self.copy_log_btn.setText(self.t("copy_log"))
         self.about.setText(f"ScreenLink {APP_VERSION} · " + self.t("about"))
@@ -319,6 +332,23 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().setText(f"ScreenLink {APP_VERSION} ({sys.platform})\n" + self.log_view.toPlainText())
         self.copy_log_btn.setText(self.t("copied"))
         QTimer.singleShot(1500, lambda: self.copy_log_btn.setText(self.t("copy_log")))
+
+    def _fill_networks(self):
+        self.net_box.clear()
+        self.net_box.addItem("Auto", "auto")
+        try:
+            cands = netinfo.lan_candidates()
+        except Exception:
+            cands = []
+        for name, ip in cands:
+            self.net_box.addItem(f"{name} · {ip}" if name else ip, ip)
+        i = self.net_box.findData(self.s.get("network", "auto"))
+        self.net_box.setCurrentIndex(max(0, i))
+
+    def _fix_firewall(self):
+        if netinfo.firewall_fix(self.engine.exe):
+            self.log_line.emit(time.strftime("[%H:%M:%S] ") + "firewall: allow rule for all networks requested")
+            QTimer.singleShot(4000, lambda: None if self.no_engine else self.engine.start(self.s))
 
     def _audio_toggled(self, on):
         self.s["audio"] = bool(on)
@@ -343,7 +373,7 @@ class MainWindow(QMainWindow):
     def _apply(self):
         self.s.update(name=self.name_edit.text().strip() or "ScreenLink",
                       resolution=self.res_box.currentData(), fps=self.fps_box.currentData(),
-                      codec=self.codec_box.currentData())
+                      codec=self.codec_box.currentData(), network=self.net_box.currentData() or "auto")
         self.store.save()
         self.had_video = False
         self.video.clear()
@@ -424,8 +454,18 @@ class MainWindow(QMainWindow):
             self.video.set_overlay(self.t("engine_crash"),
                                    [self.t("engine_crash_hint"), explain_exit(self.engine.crash_code)])
             return
-        self.video.set_overlay(self.t("how_title"),
-                               [self.t("how1"), self.t("how2"), self.t("how3", name=name), "", self.t("how4")])
+        lines = [self.t("how1"), self.t("how2"), self.t("how3", name=self.engine.advertised_name()), ""]
+        if not self.no_engine and self.engine.lan:
+            ip = self.engine.lan[1]
+            if self.engine.mdns_ok:
+                lines.append(self.t("net_ok", ip=ip))
+            elif self.engine.mdns_ok is False:
+                lines.append(self.t("net_bad", ip=ip))
+            if sys.platform == "win32":
+                lines.append(self.t("net_fw"))
+            lines.append("")
+        lines.append(self.t("how4"))
+        self.video.set_overlay(self.t("how_title"), lines)
 
     def closeEvent(self, e):
         self.store.save()

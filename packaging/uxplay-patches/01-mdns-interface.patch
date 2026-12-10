@@ -1,0 +1,33 @@
+diff --git a/lib/mdnsd/mdnsd.c b/lib/mdnsd/mdnsd.c
+index 97a1ba6..d663bb9 100644
+--- a/lib/mdnsd/mdnsd.c
++++ b/lib/mdnsd/mdnsd.c
+@@ -348,6 +348,16 @@ static int mdns_query_type_matches(uint16_t query_type, uint16_t record_type)
+ static uint32_t mdns_get_default_ipv4(void)
+ {
+     uint32_t addr = 0;
++    /* ScreenLink: the app picks the LAN adapter (Wi-Fi/Ethernet, not VPN) itself */
++    const char *forced = getenv("SCREENLINK_MDNS_IPV4");
++    if (forced && *forced) {
++        struct in_addr fa;
++        if (inet_pton(AF_INET, forced, &fa) == 1) {
++            printf("mDNS: advertising on %s (chosen by ScreenLink)\n", forced);
++            fflush(stdout);
++            return fa.s_addr;
++        }
++    }
+ #ifdef _WIN32
+     ULONG buflen = 15000;
+     PIP_ADAPTER_ADDRESSES pAddresses = NULL;
+@@ -412,8 +422,9 @@ static uint32_t mdns_get_default_ipv4(void)
+ 
+     CLOSESOCKET(fd);
+ #endif
+-    //printf("local ipv4 address %d.%d.%d.%d\n",  (addr & 0xff), ((addr >> 8) & 0xff),
+-    //       ((addr >> 16) & 0xff),((addr >> 24) & 0xff));
++    printf("mDNS: advertising on %d.%d.%d.%d\n",  (addr & 0xff), ((addr >> 8) & 0xff),
++           ((addr >> 16) & 0xff),((addr >> 24) & 0xff));
++    fflush(stdout);
+     
+     return addr;
+ }

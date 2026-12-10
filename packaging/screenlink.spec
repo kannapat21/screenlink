@@ -28,7 +28,7 @@ a = Analysis(
     pathex=[str(ROOT / "app")],
     binaries=binaries,
     datas=datas,
-    hiddenimports=["av", "av.codec.context", "sounddevice", "_cffi_backend"],
+    hiddenimports=["av", "av.codec.context", "sounddevice", "_cffi_backend", "psutil", "netinfo"],
     excludes=["tkinter", "numpy", "PySide6.QtWebEngineCore", "PySide6.QtQml", "PySide6.QtQuick",
               "PySide6.Qt3DCore", "PySide6.QtMultimedia", "PySide6.QtPdf"],
     noarchive=False,
@@ -52,7 +52,7 @@ if sys.platform == "darwin":
         bundle_identifier="app.screenlink.receiver",
         info_plist={
             "CFBundleDisplayName": "ScreenLink",
-            "CFBundleShortVersionString": "2.1.1",
+            "CFBundleShortVersionString": "2.2.0",
             "NSHighResolutionCapable": True,
             "NSLocalNetworkUsageDescription": "ScreenLink receives AirPlay screen mirroring from your iPhone.",
             "NSMicrophoneUsageDescription": "Not used. ScreenLink only plays audio.",

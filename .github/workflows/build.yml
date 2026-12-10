@@ -19,7 +19,7 @@ env:
   # UxPlay 1.74 (master): has a built-in mDNS responder, so Windows needs no Bonjour install.
   UXPLAY_REPO: https://github.com/FDH2/UxPlay.git
   UXPLAY_REF: 3af5c2367ee966968195a76e4494d4a540ec00ed
-  SCREENLINK_VERSION: "2.1.1"
+  SCREENLINK_VERSION: "2.2.0"
 
 jobs:
   windows:
@@ -50,8 +50,8 @@ jobs:
 
       - name: Build UxPlay
         run: |
-          git clone "$UXPLAY_REPO" uxplay-src
-          cd uxplay-src && git checkout "$UXPLAY_REF"
+          git -c core.autocrlf=false clone "$UXPLAY_REPO" uxplay-src
+          cd uxplay-src && git checkout "$UXPLAY_REF" && for p in ../packaging/uxplay-patches/*.patch; do git apply "$p" || exit 1; done
           mkdir build && cd build
           cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release -DNO_MARCH_NATIVE=ON   # portable: no CPU-specific instructions
           ninja -v > ninja.log
@@ -100,8 +100,8 @@ jobs:
         run: brew install cmake pkg-config openssl@3 libplist gstreamer
       - name: Build UxPlay
         run: |
-          git clone "$UXPLAY_REPO" uxplay-src
-          cd uxplay-src && git checkout "$UXPLAY_REF"
+          git -c core.autocrlf=false clone "$UXPLAY_REPO" uxplay-src
+          cd uxplay-src && git checkout "$UXPLAY_REF" && for p in ../packaging/uxplay-patches/*.patch; do git apply "$p" || exit 1; done
           mkdir build && cd build
           cmake .. -DCMAKE_BUILD_TYPE=Release -DNO_MARCH_NATIVE=ON
           make -j"$(sysctl -n hw.ncpu)"
