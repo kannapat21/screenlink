@@ -78,7 +78,7 @@ class JitterBuffer:
     MIN_TARGET = 40.0
     MAX_TARGET = 160.0
     STEP_UP = 20.0
-    RELAX_AFTER_S = 20.0
+    RELAX_AFTER_S = 10.0
     STEP_DOWN = 5.0
 
     def __init__(self):
