@@ -37,7 +37,7 @@ def make_stream(seconds=4, w=640, h=360):
     return units
 
 
-def run(units, stall_at, stall_s, pause_at=None):
+def run(units, stall_at, stall_s, pause_at=None, output="rgb"):
     calls = [0]
 
     class SlowCtx:
@@ -65,6 +65,7 @@ def run(units, stall_at, stall_s, pause_at=None):
     video.Decoder._open = patched
     try:
         dec = video.Decoder()
+        dec.configure(hw_mode="off", output=output)
         shown = []
         dec.frame_ready.connect(lambda *a: shown.append(time.monotonic()))
 
@@ -100,4 +101,7 @@ assert late > 30, f"picture froze mid-stream ({late} frames in the last second)"
 # a pause in the stream is normal and must not restart the decoder (that smears the picture)
 late = run(units, stall_at=-1, stall_s=0, pause_at=100)
 assert late > 30 and run.restarts == 0, (late, run.restarts)
+# same with raw planes for the OpenGL widget
+late = run(units, stall_at=2, stall_s=0.4, output="yuv")
+assert late > 30, f"picture froze (OpenGL output) ({late} frames in the last second)"
 print("decoder keeps the picture moving: OK")

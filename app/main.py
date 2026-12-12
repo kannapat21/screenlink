@@ -21,12 +21,13 @@ from airplay import AirPlayEngine, base_dir, data_dir  # noqa: E402
 from i18n import default_lang, tr  # noqa: E402
 from audio import AudioPlayer  # noqa: E402
 from rtp import RtpReceiver  # noqa: E402
-from video import Decoder, VideoWidget  # noqa: E402
+from video import Decoder, GLVideoWidget, VideoWidget, opengl_status  # noqa: E402
 import netinfo  # noqa: E402
 
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 DEFAULTS = {"name": "ScreenLink", "resolution": "1080p", "fps": 60, "codec": "h264",
-            "audio": True, "av_offset": 0, "network": "auto", "lang": default_lang()}
+            "audio": True, "av_offset": 0, "network": "auto", "lang": default_lang(),
+            "gpu_decode": True, "gpu_render": True}
 
 ACCENT = "#6c8cff"
 
@@ -193,9 +194,15 @@ class MainWindow(QMainWindow):
         self.no_engine = no_engine
         self.had_video = False
         self.lost_since = None
+        # use the graphics card: decoding (D3D11VA / VideoToolbox / ...) and drawing (OpenGL)
+        self.decoder.configure(hw_mode="auto" if self.s["gpu_decode"] else "off")
+        self.gl_ok, self.gl_desc = opengl_status()
+        self._gl_failed = False
 
         self._build_ui()
         self.log_line.connect(self._append_log)
+        self._append_log(time.strftime("[%H:%M:%S] ") + f"graphics: {self.gl_desc}"
+                         + ("" if self.gl_ok else " - drawing with the CPU"))
         self.rtp.start()
         if not no_engine:
             self.engine.start(self.s)
@@ -295,13 +302,9 @@ class MainWindow(QMainWindow):
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
-        self.video = VideoWidget(self.decoder)
-        if icon.exists():
-            self.video.icon = QIcon(str(icon)).pixmap(72, 72)
-        self.video.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.video.customContextMenuRequested.connect(self._context_menu)
-        self.video.mouseDoubleClickEvent = lambda e: self._toggle_fullscreen()
-        body.addWidget(self.video, 1)
+        self.body = body
+        self.video = None
+        self._install_video()
         self.panel = self._build_panel()
         self.panel.setVisible(False)
         body.addWidget(self.panel)
@@ -313,6 +316,51 @@ class MainWindow(QMainWindow):
             a.setShortcut(QKeySequence(seq))
             a.triggered.connect(fn)
             self.addAction(a)
+
+    def _install_video(self):
+        """Create (or swap) the picture widget: OpenGL when allowed and working,
+        otherwise the CPU one. The overlay, notice and sync delay carry over."""
+        use_gl = bool(self.s.get("gpu_render")) and self.gl_ok and not self._gl_failed
+        old = self.video
+        if old is not None and old.gpu == use_gl:
+            return
+        w = GLVideoWidget(self.decoder) if use_gl else VideoWidget(self.decoder)
+        if use_gl:
+            w.gl_failed.connect(self._on_gl_failed)
+        icon = base_dir() / "app" / "icon.png"
+        if icon.exists():
+            w.icon = QIcon(str(icon)).pixmap(72, 72)
+        w.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        w.customContextMenuRequested.connect(self._context_menu)
+        w.mouseDoubleClickEvent = lambda e: self._toggle_fullscreen()
+        if old is not None:
+            w.set_overlay(old.title, old.steps, old.notes, old.footer, old.subtitle, old.kind)
+            w.set_banner(old.banner)
+            w.delay_ms = old.delay_ms
+            old.detach()
+            self.body.replaceWidget(old, w)
+            self.body.setStretchFactor(w, 1)
+            old.hide()
+            old.deleteLater()
+        else:
+            self.body.addWidget(w, 1)
+        self.video = w
+
+    def _on_gl_failed(self, why):
+        self._append_log(time.strftime("[%H:%M:%S] ") + f"graphics: {why} - drawing with the CPU")
+        self._gl_failed = True
+        self._install_video()
+
+    def _gpu_decode_toggled(self, on):
+        self.s["gpu_decode"] = bool(on)
+        self.store.save()
+        self.decoder.configure(hw_mode="auto" if on else "off")
+
+    def _gpu_render_toggled(self, on):
+        self.s["gpu_render"] = bool(on)
+        self.store.save()
+        self._gl_failed = False
+        self._install_video()
 
     def _section(self, parent_layout):
         box = QFrame(objectName="section")
@@ -411,6 +459,21 @@ class MainWindow(QMainWindow):
         self.codec_hint = QLabel(objectName="hint", wordWrap=True)
         lay.addWidget(self.codec_hint)
 
+        # graphics card
+        lay, self.sec["gpu"] = self._section(v)
+        self.gpu_dec_chk = Switch()
+        self.gpu_dec_chk.setChecked(bool(self.s["gpu_decode"]))
+        self.gpu_dec_chk.toggled.connect(self._gpu_decode_toggled)
+        lay.addWidget(self.gpu_dec_chk)
+        self.gpu_ren_chk = Switch()
+        self.gpu_ren_chk.setChecked(bool(self.s["gpu_render"]))
+        self.gpu_ren_chk.toggled.connect(self._gpu_render_toggled)
+        lay.addWidget(self.gpu_ren_chk)
+        self.gpu_hint = QLabel(objectName="hint", wordWrap=True)
+        lay.addWidget(self.gpu_hint)
+        self.gpu_state = QLabel(objectName="hint", wordWrap=True)
+        lay.addWidget(self.gpu_state)
+
         # sound
         lay, self.sec["sound"] = self._section(v)
         self.audio_chk = Switch()
@@ -502,6 +565,9 @@ class MainWindow(QMainWindow):
             l.setText(self.t(k))
         self.res_hint.setText(self.t("res_hint"))
         self.codec_hint.setText(self.t("codec_hint"))
+        self.gpu_dec_chk.setText(self.t("gpu_decode"))
+        self.gpu_ren_chk.setText(self.t("gpu_render"))
+        self.gpu_hint.setText(self.t("gpu_hint"))
         self.audio_chk.setText(self.t("audio"))
         self.audio_chk.updateGeometry()
         self.apply_btn.setText(self.t("apply"))
@@ -636,9 +702,13 @@ class MainWindow(QMainWindow):
         if live and self.src_size[0]:
             codec = "H.265" if self.rtp.depack.codec == "hevc" else "H.264"
             self.stats.setText(f"{self.src_size[0]}×{self.src_size[1]} · {codec} · "
-                               + self.t("fps_label", fps=self.decoder.fps))
+                               + self.t("fps_label", fps=self.decoder.fps) + " · " + self._gpu_text())
         else:
             self.stats.setText("")
+        state_txt = self.t("gpu_now", dec=self._dec_text(), ren=self._ren_text())
+        if self.s.get("gpu_render") and not self.gl_ok:
+            state_txt += f" ({self.gl_desc})"
+        self.gpu_state.setText(state_txt)
         self.video.set_banner(self.t("lost_banner", name=name) if state == "lost" else "")
         self._log_health(now)
         if state == "error" and not self.no_engine and self.engine.crash_code is not None:
@@ -659,6 +729,23 @@ class MainWindow(QMainWindow):
                 notes.append((self.t("net_fw"), "muted"))
         self.video.set_overlay(self.t("how_title"), steps, notes, footer=self.t("how4"),
                                subtitle=self.t("how_sub"))
+
+    def _dec_text(self):
+        d = self.decoder
+        if d.hw_active or (d.hw_name and not self.src_size[0]):
+            return d.hw_name.upper()
+        if not self.src_size[0] and self.s.get("gpu_decode"):
+            return "GPU (auto)"                  # decided when the picture starts
+        return "CPU"
+
+    def _ren_text(self):
+        return "OpenGL" if self.video is not None and self.video.gpu else "CPU"
+
+    def _gpu_text(self):
+        dec, ren = self._dec_text(), self._ren_text()
+        if dec == "CPU" and ren == "CPU":
+            return "CPU"
+        return "GPU " + " + ".join(x for x in (dec if dec != "CPU" else "", ren if ren != "CPU" else "") if x)
 
     def _log_health(self, now):
         """Every 30 s while mirroring, note anything that went wrong (for Copy log)."""
@@ -684,6 +771,8 @@ def main():
     # Python lets one thread hold the interpreter for 5 ms by default; the sound card
     # callback must not wait that long behind the video thread (audible as crackles)
     sys.setswitchinterval(0.001)
+    # the picture widget can be swapped between OpenGL and CPU while running
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     app.setApplicationName("ScreenLink")
     app.setStyleSheet(STYLE + arrow_style())
