@@ -1,6 +1,8 @@
 """Unit checks for the RTP depacketizer: python3 tools/test_rtp.py"""
-import struct, sys
-sys.path.insert(0, __file__.rsplit("/tools/", 1)[0] + "/app")
+import struct
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 from rtp import Depacketizer
 
 def rtp(seq, ts, payload, marker=False):
