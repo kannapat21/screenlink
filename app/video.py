@@ -850,13 +850,13 @@ class GLVideoWidget(QOpenGLWidget, _Screen):
             t.setSize(w, h)
             t.setMipLevels(t.maximumMipLevels())
             t.allocateStorage()
-            t.setMinMagFilters(QOpenGLTexture.Filter.LinearMipMapLinear, QOpenGLTexture.Filter.Linear)
+            t.setMinMagFilters(QOpenGLTexture.Filter.Linear, QOpenGLTexture.Filter.Linear)
             t.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
             texs.append(t)
         self._tex, self._tex_key = texs, key
         return texs
 
-    def _upload(self, fr: YuvFrame):
+    def _upload(self, fr: YuvFrame, mip: bool):
         texs = self._textures(fr)
         R = QOpenGLTexture.PixelFormat.Red
         RG = QOpenGLTexture.PixelFormat.RG
@@ -867,18 +867,24 @@ class GLVideoWidget(QOpenGLWidget, _Screen):
             opt.setAlignment(1)
             opt.setRowLength(line // 2 if two else line)
             t.setData(RG if two else R, U8, data, opt)
-            t.generateMipMaps()
+            # mipmaps only for strong shrinking (they soften the picture); plain
+            # bilinear is sharper down to half size
+            if mip:
+                t.generateMipMaps()
+                t.setMinificationFilter(QOpenGLTexture.Filter.LinearMipMapLinear)
+            else:
+                t.setMinificationFilter(QOpenGLTexture.Filter.Linear)
         self._uploaded = fr
 
     # -- painting --------------------------------------------------------------------------
     def _draw_frame(self, f, fr: YuvFrame):
-        if fr is not self._uploaded:
-            self._upload(fr)
         dpr = self.devicePixelRatioF()
         W, H = int(self.width() * dpr), int(self.height() * dpr)
         scale = min(W / fr.w, H / fr.h)
         if abs(scale - 1) < 0.03:
             scale = 1                          # 1:1 pixels
+        if fr is not self._uploaded:
+            self._upload(fr, mip=scale < 0.5)
         vw, vh = int(round(fr.w * scale)), int(round(fr.h * scale))
         f.glViewport((W - vw) // 2, (H - vh) // 2, vw, vh)
         prog = self._prog

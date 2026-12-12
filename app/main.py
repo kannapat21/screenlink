@@ -24,10 +24,10 @@ from rtp import RtpReceiver  # noqa: E402
 from video import Decoder, GLVideoWidget, VideoWidget, opengl_status  # noqa: E402
 import netinfo  # noqa: E402
 
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.4.1"
 DEFAULTS = {"name": "ScreenLink", "resolution": "1080p", "fps": 60, "codec": "h264",
             "audio": True, "av_offset": 0, "network": "auto", "lang": default_lang(),
-            "gpu_decode": True, "gpu_render": True}
+            "gpu_decode": False, "gpu_render": False, "picture_first": False, "rev": 3}
 
 ACCENT = "#6c8cff"
 
@@ -162,7 +162,14 @@ class SettingsStore:
         self.path = data_dir() / "settings.json"
         self.data = dict(DEFAULTS)
         try:
-            self.data.update(json.loads(self.path.read_text(encoding="utf-8")))
+            saved = json.loads(self.path.read_text(encoding="utf-8"))
+            if int(saved.get("rev", 1)) < 3:
+                # 2.4.0 turned the graphics card on for everyone; on real PCs the CPU
+                # path looked sharper and reacted sooner, so it is opt-in again
+                saved.pop("gpu_decode", None)
+                saved.pop("gpu_render", None)
+                saved["rev"] = 3
+            self.data.update(saved)
         except Exception:
             pass
 
@@ -241,6 +248,13 @@ class MainWindow(QMainWindow):
         the sound later (+) or earlier (-) on top of that."""
         user = float(self.s.get("av_offset", 0))
         playing_audio = self.audio.enabled and self.audio.stream is not None
+        if self.s.get("picture_first"):
+            # lowest delay: show every picture the moment it is decoded, play the sound
+            # as soon as it can (it may then be heard a little after the picture)
+            self.video.delay_ms = 0.0
+            if self.audio.jb.extra_ms:
+                self.audio.set_extra_delay(0.0)
+            return
         audio_path = self.audio.path_latency_ms if playing_audio else 0.0
         rel = audio_path - self.decoder.decode_ms - user     # how much later video must be
         # follow changes smoothly: a jumpy delay makes the picture stutter and makes
@@ -350,6 +364,12 @@ class MainWindow(QMainWindow):
         self._append_log(time.strftime("[%H:%M:%S] ") + f"graphics: {why} - drawing with the CPU")
         self._gl_failed = True
         self._install_video()
+
+    def _picture_first_toggled(self, on):
+        self.s["picture_first"] = bool(on)
+        self.store.save()
+        self.sync_slider.setEnabled(not on)
+        self._update_sync()
 
     def _gpu_decode_toggled(self, on):
         self.s["gpu_decode"] = bool(on)
@@ -504,6 +524,15 @@ class MainWindow(QMainWindow):
         lay.addLayout(row)
         self.sync_hint = QLabel(objectName="hint", wordWrap=True)
         lay.addWidget(self.sync_hint)
+        self.fast_chk = Switch()
+        self.fast_chk.setChecked(bool(self.s.get("picture_first")))
+        self.fast_chk.toggled.connect(self._picture_first_toggled)
+        lay.addSpacing(4)
+        lay.addWidget(self.fast_chk)
+        self.fast_hint = QLabel(objectName="hint", wordWrap=True)
+        lay.addWidget(self.fast_hint)
+        self.sync_now = QLabel(objectName="value", wordWrap=True)
+        lay.addWidget(self.sync_now)
 
         # help
         lay, self.sec["help"] = self._section(v)
@@ -574,6 +603,9 @@ class MainWindow(QMainWindow):
         self.sync_title.setText(self.t("sync"))
         self.sync_hint.setText(self.t("sync_hint"))
         self.sync_reset.setText(self.t("reset"))
+        self.fast_chk.setText(self.t("picture_first"))
+        self.fast_hint.setText(self.t("picture_first_hint"))
+        self.sync_slider.setEnabled(not self.s.get("picture_first"))
         self._offset_changed(self.sync_slider.value())
         self.apply_note.setText(self.t("apply_note"))
         self.fw_note.setText(self.t("firewall"))
@@ -709,6 +741,8 @@ class MainWindow(QMainWindow):
         if self.s.get("gpu_render") and not self.gl_ok:
             state_txt += f" ({self.gl_desc})"
         self.gpu_state.setText(state_txt)
+        hold = self.video.delay_ms if self.video is not None else 0.0
+        self.sync_now.setText(self.t("hold_now", ms=hold) if live and hold >= 5 else "")
         self.video.set_banner(self.t("lost_banner", name=name) if state == "lost" else "")
         self._log_health(now)
         if state == "error" and not self.no_engine and self.engine.crash_code is not None:
@@ -757,7 +791,9 @@ class MainWindow(QMainWindow):
             self._health = h
             self._append_log(time.strftime("[%H:%M:%S] ") +
                              f"health: rtp packets lost {h[0]}, decoder restarts {h[1]}, "
-                             f"audio underruns {h[2]}, audio cushion {self.audio.jb.target_ms:.0f} ms")
+                             f"audio underruns {h[2]}, audio cushion {self.audio.jb.target_ms:.0f} ms, "
+                             f"picture held {self.video.delay_ms:.0f} ms for sync, decode {self.decoder.decode_ms:.1f} ms, "
+                             f"{self._gpu_text()}")
 
     def closeEvent(self, e):
         self.store.save()
@@ -771,6 +807,11 @@ def main():
     # Python lets one thread hold the interpreter for 5 ms by default; the sound card
     # callback must not wait that long behind the video thread (audible as crackles)
     sys.setswitchinterval(0.001)
+    # OpenGL drawing must not wait for the screen refresh (adds up to a frame of delay)
+    from PySide6.QtGui import QSurfaceFormat
+    fmt = QSurfaceFormat.defaultFormat()
+    fmt.setSwapInterval(0)
+    QSurfaceFormat.setDefaultFormat(fmt)
     # the picture widget can be swapped between OpenGL and CPU while running
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
