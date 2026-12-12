@@ -12,13 +12,19 @@ keeps going (a little smearing until the picture refreshes beats a frozen screen
 from __future__ import annotations
 
 import collections
+import os
+import struct
+import sys
 import threading
 import time
 
 import av
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter,
-                           QPainterPath, QPen, QPixmap, QRadialGradient)
+                           QPainterPath, QPen, QPixmap, QRadialGradient, QVector3D)
+from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLPixelTransferOptions, QOpenGLShader,
+                              QOpenGLShaderProgram, QOpenGLTexture)
+from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 
 MAX_BACKLOG = 300        # ~5 s of 60 fps: only then is old data really thrown away
@@ -53,13 +59,54 @@ def nal_type(codec, nal):
     return nal[0] & 0x1F if codec == "h264" else (nal[0] >> 1) & 0x3F
 
 
+def color_info(f):
+    """(matrix "709"/"601", full range?) of a decoded frame. Phones send HD video as
+    BT.709 limited range; unspecified values are guessed from the picture size."""
+    cs = int(f.colorspace or 2)
+    if cs == 1:
+        matrix = "709"
+    elif cs in (5, 6):
+        matrix = "601"
+    else:
+        matrix = "709" if max(f.width, f.height) >= 1000 else "601"
+    full = int(f.color_range or 0) == 2 or f.format.name.startswith("yuvj")
+    return matrix, full
+
+
+class YuvFrame:
+    """A decoded picture as raw planes, for drawing on the graphics card (no colour
+    conversion or scaling on the CPU at all)."""
+
+    __slots__ = ("fmt", "w", "h", "planes", "matrix", "full")
+
+    def __init__(self, fmt, w, h, planes, matrix, full):
+        self.fmt, self.w, self.h, self.planes, self.matrix, self.full = fmt, w, h, planes, matrix, full
+
+    @classmethod
+    def from_av(cls, f):
+        matrix, full = color_info(f)
+        name = f.format.name
+        if name == "nv12":
+            fmt = "nv12"
+        elif name in ("yuv420p", "yuvj420p"):
+            fmt = "i420"
+        else:                                  # 10-bit, 4:2:2, ...: convert once, same size
+            f = f.reformat(format="yuv420p")
+            fmt = "i420"
+        planes = [(bytes(pl), pl.line_size) for pl in f.planes]
+        return cls(fmt, f.width, f.height, planes, matrix, full)
+
+    def setDevicePixelRatio(self, _):          # same call as on QImage
+        pass
+
+
 class Decoder(QObject):
     """Decodes access units on a worker thread and hands the newest ready-to-paint
     QImage to the GUI thread (already scaled to the widget size: scaling in FFmpeg is
     much cheaper than in Qt). If the GUI is busy, older frames are replaced by newer
     ones instead of piling up."""
 
-    frame_ready = Signal(QImage, int, int)   # image, source width, source height
+    frame_ready = Signal(object, int, int)   # QImage or YuvFrame, source width, source height
     _avail = Signal()
 
     def __init__(self, on_log=None):
@@ -74,6 +121,11 @@ class Decoder(QObject):
         self.fps = 0.0
         self.decode_ms = 5.0
         self.restarts = 0
+        self.hw_mode = "auto"                # "auto": use the graphics card if it can, "off": CPU
+        self.output = "rgb"                  # "rgb": QImage for the CPU widget, "yuv": planes for OpenGL
+        self.hw_name = ""                    # e.g. "d3d11va" while the GPU decodes
+        self.hw_active = False               # frames really come from the GPU
+        self._hw_broken = False              # GPU decoding failed once: CPU from now on
         self.params: dict[str, dict[int, bytes]] = {"h264": {}, "hevc": {}}
         self._frames = 0
         self._t = time.monotonic()
@@ -101,6 +153,12 @@ class Decoder(QObject):
             self._q.append((codec, data, key))
             self._cv.notify()
 
+    def configure(self, hw_mode=None, output=None):
+        """Change GPU decoding / output kind; applied before the next frame."""
+        with self._cv:
+            self._q.append(("cfg", hw_mode, output))
+            self._cv.notify()
+
     def reset(self):
         """New mirroring session: forget everything (called when the engine restarts)."""
         with self._cv:
@@ -112,10 +170,46 @@ class Decoder(QObject):
     def _log(self, msg):
         self.on_log(time.strftime("[%H:%M:%S] ") + "video: " + msg)
 
-    def _open(self, codec):
+    def _hw_candidates(self):
+        if self.hw_mode != "auto" or self._hw_broken or os.environ.get("SCREENLINK_NO_HWDEC"):
+            return []
+        if sys.platform == "win32":
+            order = ["d3d11va", "dxva2", "cuda"]
+        elif sys.platform == "darwin":
+            order = ["videotoolbox"]
+        else:
+            order = ["vaapi", "cuda", "vdpau"]
+        try:
+            have = set(av.codec.hwaccel.hwdevices_available())
+        except Exception:
+            return []
+        return [d for d in order if d in have]
+
+    def _create(self, codec):
+        """Decoder on the graphics card if possible (frames are copied back to memory
+        by FFmpeg), otherwise on the CPU."""
+        for dev in self._hw_candidates():
+            try:
+                from av.codec.hwaccel import HWAccel
+                ctx = av.CodecContext.create(codec, "r", hwaccel=HWAccel(dev, allow_software_fallback=True))
+                if getattr(ctx, "is_hwaccel", True):
+                    if dev != self.hw_name:
+                        self._log(f"GPU decoding: {dev}")
+                    self.hw_name = dev
+                    return ctx
+            except Exception as e:
+                self._log(f"GPU decoding via {dev} not available ({e})")
+        if self.hw_name:
+            self._log("decoding on the CPU")
+        self.hw_name = ""
         ctx = av.CodecContext.create(codec, "r")
         ctx.thread_type = "SLICE"            # frame threading would add latency
         ctx.thread_count = 0
+        return ctx
+
+    def _open(self, codec):
+        ctx = self._create(codec)
+        self.hw_active = False
         F = av.codec.context.Flags
         F2 = av.codec.context.Flags2
         try:
@@ -156,6 +250,10 @@ class Decoder(QObject):
 
     def _restart(self, codec, why):
         """Fresh decoder that starts from the cached parameter sets."""
+        if self.hw_name:
+            # never risk a frozen picture on a driver problem: CPU from now on
+            self._hw_broken = True
+            why += f"; GPU decoding ({self.hw_name}) switched off for this session"
         self.restarts += 1
         self._last_restart = time.monotonic()
         self._log(f"decoder restarted ({why})")
@@ -173,6 +271,15 @@ class Decoder(QObject):
             if item is None:                       # reset()
                 self.ctx = self.codec = None
                 self.params = {"h264": {}, "hevc": {}}
+                continue
+            if item[0] == "cfg":
+                _, hw, out = item
+                if hw is not None and hw != self.hw_mode:
+                    self.hw_mode = hw
+                    self._hw_broken = False
+                    self.ctx = None              # reopened (from cached parameters) on the next frame
+                if out is not None:
+                    self.output = out
                 continue
             codec, data, key = item
             now = time.monotonic()
@@ -219,6 +326,13 @@ class Decoder(QObject):
             self.decode_ms = 0.9 * self.decode_ms + 0.1 * (time.monotonic() - t0) * 1000
 
     def _emit(self, f):
+        self.hw_active = bool(self.hw_name) and f.format.name in ("nv12", "p010le")
+        if self.output == "yuv":
+            self._publish(YuvFrame.from_av(f), f.width, f.height)
+        else:
+            self._publish(self._to_qimage(f), f.width, f.height)
+
+    def _to_qimage(self, f):
         tw, th = self.target
         sw, sh = f.width, f.height
         scale = min(tw / sw, th / sh) if sw and sh else 1
@@ -229,9 +343,17 @@ class Decoder(QObject):
         # AREA keeps text crisp when shrinking; BICUBIC is sharper than bilinear when enlarging
         # (bicubic only up to ~1080p output: above that it costs too much time per frame)
         interp = "AREA" if scale < 1 else ("BICUBIC" if w * h <= 2_200_000 else "BILINEAR")
-        rgb = f.reformat(width=w, height=h, format="rgb24", interpolation=interp)
+        matrix, full = color_info(f)
+        try:
+            rgb = f.reformat(width=w, height=h, format="rgb24", interpolation=interp,
+                             src_colorspace="ITU709" if matrix == "709" else "ITU601",
+                             src_color_range="JPEG" if full else "MPEG")
+        except Exception:
+            rgb = f.reformat(width=w, height=h, format="rgb24", interpolation=interp)
         plane = rgb.planes[0]
-        img = QImage(plane, w, h, plane.line_size, QImage.Format.Format_RGB888).copy()
+        return QImage(plane, w, h, plane.line_size, QImage.Format.Format_RGB888).copy()
+
+    def _publish(self, img, sw, sh):
         self._last_show = time.monotonic()
         self._frames += 1
         if self._last_show - self._t >= 1:
@@ -268,12 +390,13 @@ BAD = QColor("#ff6b6b")
 TONES = {"good": GOOD, "warn": WARN, "bad": BAD, "muted": MUTED}
 
 
-class VideoWidget(QWidget):
-    """Shows the newest frame letterboxed on black. When there is no picture it shows
-    a guide card; after a drop it keeps the last frame with a floating notice."""
+class _Screen:
+    """Shared by both video widgets: the frame hold queue (A/V sync), the guide card
+    and the connection notice. Shows the newest frame letterboxed on black."""
 
-    def __init__(self, decoder: Decoder, parent=None):
-        super().__init__(parent)
+    gpu = False
+
+    def _setup(self, decoder: Decoder):
         self.decoder = decoder
         self.img: QImage | None = None
         self.icon: QPixmap | None = None
@@ -292,13 +415,15 @@ class VideoWidget(QWidget):
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._release)
         self.setMinimumSize(320, 240)
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         decoder.frame_ready.connect(self._on_frame)
 
-    def resizeEvent(self, e):
-        dpr = self.devicePixelRatioF()
-        self.decoder.target = (max(2, int(self.width() * dpr)), max(2, int(self.height() * dpr)))
-        super().resizeEvent(e)
+    def detach(self):
+        """Stop receiving frames (before the widget is replaced)."""
+        try:
+            self.decoder.frame_ready.disconnect(self._on_frame)
+        except (RuntimeError, TypeError):
+            pass
+        self._timer.stop()
 
     # -- frames ------------------------------------------------------------------------
     def _on_frame(self, img, sw, sh):
@@ -354,22 +479,12 @@ class VideoWidget(QWidget):
             self.update()
 
     # -- painting ------------------------------------------------------------------------
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        if self.img is not None:
-            p.fillRect(self.rect(), Qt.GlobalColor.black)
-            dpr = self.img.devicePixelRatio()
-            w, h = self.img.width() / dpr, self.img.height() / dpr
-            x, y = (self.width() - w) / 2, (self.height() - h) / 2
-            p.drawImage(int(x), int(y), self.img)
-        else:
+    def _paint_overlays(self, p):
+        if self.img is None:
             self._paint_backdrop(p)
             self._paint_card(p)
         if self.banner:
             self._paint_banner(p)
-        p.end()
 
     def _font(self, scale, weight=QFont.Weight.Normal):
         f = QFont(self.font())
@@ -556,3 +671,258 @@ class VideoWidget(QWidget):
         p.drawText(r.adjusted(34, 10, -14, -10),
                    int(Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                    self.banner)
+
+
+class VideoWidget(QWidget, _Screen):
+    """Draws with the CPU (FFmpeg has already scaled the picture to fit)."""
+
+    def __init__(self, decoder: Decoder, parent=None):
+        QWidget.__init__(self, parent)
+        self._setup(decoder)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        decoder.configure(output="rgb")
+
+    def resizeEvent(self, e):
+        dpr = self.devicePixelRatioF()
+        self.decoder.target = (max(2, int(self.width() * dpr)), max(2, int(self.height() * dpr)))
+        super().resizeEvent(e)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        if self.img is not None and isinstance(self.img, QImage):
+            p.fillRect(self.rect(), Qt.GlobalColor.black)
+            dpr = self.img.devicePixelRatio()
+            w, h = self.img.width() / dpr, self.img.height() / dpr
+            x, y = (self.width() - w) / 2, (self.height() - h) / 2
+            p.drawImage(int(x), int(y), self.img)
+        self._paint_overlays(p)
+        p.end()
+
+
+# ---------------------------------------------------------------------------------------
+# OpenGL: colour conversion and scaling on the graphics card
+
+_VERT = """
+attribute vec2 pos;
+attribute vec2 uv;
+varying vec2 v;
+void main() { v = uv; gl_Position = vec4(pos, 0.0, 1.0); }
+"""
+
+_FRAG = """
+#ifdef GL_ES
+precision mediump float;
+#endif
+uniform sampler2D ty;
+uniform sampler2D tu;
+uniform sampler2D tv;
+uniform int nv12;
+uniform vec3 rr;
+uniform vec3 rg;
+uniform vec3 rb;
+uniform vec3 off;
+varying vec2 v;
+void main() {
+    float y = texture2D(ty, v).r;
+    vec2 c = (nv12 == 1) ? texture2D(tu, v).rg : vec2(texture2D(tu, v).r, texture2D(tv, v).r);
+    vec3 yuv = vec3(y, c) - off;
+    gl_FragColor = vec4(clamp(vec3(dot(rr, yuv), dot(rg, yuv), dot(rb, yuv)), 0.0, 1.0), 1.0);
+}
+"""
+
+# rows of the YUV -> RGB matrix, and the offsets subtracted first
+_MATRICES = {
+    ("709", False): ((1.16438, 0.0, 1.79274), (1.16438, -0.21325, -0.53291), (1.16438, 2.11240, 0.0)),
+    ("601", False): ((1.16438, 0.0, 1.59603), (1.16438, -0.39176, -0.81297), (1.16438, 2.01723, 0.0)),
+    ("709", True): ((1.0, 0.0, 1.5748), (1.0, -0.18733, -0.46813), (1.0, 1.8556, 0.0)),
+    ("601", True): ((1.0, 0.0, 1.402), (1.0, -0.344136, -0.714136), (1.0, 1.772, 0.0)),
+}
+
+_SOFTWARE_GL = ("llvmpipe", "softpipe", "gdi generic", "microsoft basic render", "swiftshader")
+
+
+def opengl_status():
+    """(usable, description). Usable = a real graphics card with OpenGL 3+ (or ES 3)."""
+    from PySide6.QtGui import QOffscreenSurface, QOpenGLContext
+    try:
+        ctx = QOpenGLContext()
+        if not ctx.create():
+            return False, "no OpenGL"
+        surf = QOffscreenSurface()
+        surf.create()
+        if not ctx.makeCurrent(surf):
+            return False, "OpenGL context failed"
+        fmt = ctx.format()
+        renderer = ""
+        try:
+            renderer = str(ctx.functions().glGetString(0x1F01) or "")   # GL_RENDERER
+        except Exception:
+            pass
+        ver = (fmt.majorVersion(), fmt.minorVersion())
+        ctx.doneCurrent()
+        desc = f"OpenGL {'ES ' if ctx.isOpenGLES() else ''}{ver[0]}.{ver[1]} {renderer}".strip()
+        if ver < (3, 0):
+            return False, desc + " (too old)"
+        if any(s in renderer.lower() for s in _SOFTWARE_GL) and not os.environ.get("SCREENLINK_GL_FORCE"):
+            return False, desc + " (software, slower than the CPU path)"
+        return True, desc
+    except Exception as e:
+        return False, f"OpenGL check failed: {e}"
+
+
+class GLVideoWidget(QOpenGLWidget, _Screen):
+    """Draws with the graphics card: the decoder hands over raw YUV planes, the card
+    converts colours and scales (with mipmaps, so text stays clean when shrinking).
+    The CPU does no per-pixel work at all. If anything about OpenGL fails, it says so
+    with gl_failed and the window switches back to the CPU widget."""
+
+    gl_failed = Signal(str)
+    gpu = True
+
+    def __init__(self, decoder: Decoder, parent=None):
+        QOpenGLWidget.__init__(self, parent)
+        self._setup(decoder)
+        self._prog = None
+        self._vbo = None
+        self._tex = []
+        self._tex_key = None
+        self._uploaded = None
+        self._failed = False
+        decoder.configure(output="yuv")
+
+    # -- GL resources -------------------------------------------------------------------
+    def _fail(self, why):
+        if not self._failed:
+            self._failed = True
+            QTimer.singleShot(0, lambda: self.gl_failed.emit(why))
+
+    def initializeGL(self):
+        try:
+            prog = QOpenGLShaderProgram(self)
+            if not prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, _VERT) or \
+                    not prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Fragment, _FRAG):
+                raise RuntimeError(prog.log())
+            prog.bindAttributeLocation("pos", 0)
+            prog.bindAttributeLocation("uv", 1)
+            if not prog.link():
+                raise RuntimeError(prog.log())
+            vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+            vbo.create()
+            vbo.bind()
+            # x, y, u, v  (texture row 0 = top of the picture)
+            data = struct.pack("16f", -1, -1, 0, 1,  1, -1, 1, 1,  -1, 1, 0, 0,  1, 1, 1, 0)
+            vbo.allocate(data, len(data))
+            vbo.release()
+            self._prog, self._vbo = prog, vbo
+            self.context().aboutToBeDestroyed.connect(self._free)
+        except Exception as e:
+            self._fail(f"OpenGL setup failed: {e}")
+
+    def _free(self):
+        self.makeCurrent()
+        for t in self._tex:
+            t.destroy()
+        self._tex = []
+        self._tex_key = None
+        self._uploaded = None
+        if self._vbo is not None:
+            self._vbo.destroy()
+        self.doneCurrent()
+
+    def _textures(self, fr: YuvFrame):
+        key = (fr.fmt, fr.w, fr.h)
+        if key == self._tex_key:
+            return self._tex
+        for t in self._tex:
+            t.destroy()
+        cw, ch = (fr.w + 1) // 2, (fr.h + 1) // 2
+        specs = [(fr.w, fr.h, QOpenGLTexture.TextureFormat.R8_UNorm)]
+        if fr.fmt == "nv12":
+            specs.append((cw, ch, QOpenGLTexture.TextureFormat.RG8_UNorm))
+        else:
+            specs += [(cw, ch, QOpenGLTexture.TextureFormat.R8_UNorm)] * 2
+        texs = []
+        for w, h, tf in specs:
+            t = QOpenGLTexture(QOpenGLTexture.Target.Target2D)
+            t.setFormat(tf)
+            t.setSize(w, h)
+            t.setMipLevels(t.maximumMipLevels())
+            t.allocateStorage()
+            t.setMinMagFilters(QOpenGLTexture.Filter.LinearMipMapLinear, QOpenGLTexture.Filter.Linear)
+            t.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
+            texs.append(t)
+        self._tex, self._tex_key = texs, key
+        return texs
+
+    def _upload(self, fr: YuvFrame):
+        texs = self._textures(fr)
+        R = QOpenGLTexture.PixelFormat.Red
+        RG = QOpenGLTexture.PixelFormat.RG
+        U8 = QOpenGLTexture.PixelType.UInt8
+        for i, (t, (data, line)) in enumerate(zip(texs, fr.planes)):
+            two = fr.fmt == "nv12" and i == 1
+            opt = QOpenGLPixelTransferOptions()
+            opt.setAlignment(1)
+            opt.setRowLength(line // 2 if two else line)
+            t.setData(RG if two else R, U8, data, opt)
+            t.generateMipMaps()
+        self._uploaded = fr
+
+    # -- painting --------------------------------------------------------------------------
+    def _draw_frame(self, f, fr: YuvFrame):
+        if fr is not self._uploaded:
+            self._upload(fr)
+        dpr = self.devicePixelRatioF()
+        W, H = int(self.width() * dpr), int(self.height() * dpr)
+        scale = min(W / fr.w, H / fr.h)
+        if abs(scale - 1) < 0.03:
+            scale = 1                          # 1:1 pixels
+        vw, vh = int(round(fr.w * scale)), int(round(fr.h * scale))
+        f.glViewport((W - vw) // 2, (H - vh) // 2, vw, vh)
+        prog = self._prog
+        prog.bind()
+        for unit, t in enumerate(self._tex):
+            t.bind(unit)
+        prog.setUniformValue1i("ty", 0)
+        prog.setUniformValue1i("tu", 1)
+        prog.setUniformValue1i("tv", 2 if len(self._tex) > 2 else 1)
+        prog.setUniformValue1i("nv12", 1 if fr.fmt == "nv12" else 0)
+        rows = _MATRICES[(fr.matrix, fr.full)]
+        for name, row in zip(("rr", "rg", "rb"), rows):
+            prog.setUniformValue(name, QVector3D(*row))
+        prog.setUniformValue("off", QVector3D(0.0 if fr.full else 16 / 255, 0.5, 0.5))
+        self._vbo.bind()
+        prog.enableAttributeArray(0)
+        prog.enableAttributeArray(1)
+        prog.setAttributeBuffer(0, 0x1406, 0, 2, 16)        # GL_FLOAT
+        prog.setAttributeBuffer(1, 0x1406, 8, 2, 16)
+        f.glDrawArrays(0x0005, 0, 4)                        # GL_TRIANGLE_STRIP
+        prog.disableAttributeArray(0)
+        prog.disableAttributeArray(1)
+        self._vbo.release()
+        for t in self._tex:
+            t.release()
+        prog.release()
+        f.glViewport(0, 0, W, H)
+
+    def paintGL(self):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        fr = self.img if isinstance(self.img, YuvFrame) else None
+        if fr is not None and not self._failed and self._prog is not None:
+            p.beginNativePainting()
+            f = self.context().functions()
+            try:
+                f.glClearColor(0.0, 0.0, 0.0, 1.0)
+                f.glClear(0x00004000)                      # GL_COLOR_BUFFER_BIT
+                self._draw_frame(f, fr)
+            except Exception as e:
+                self._fail(f"OpenGL drawing failed: {e}")
+            p.endNativePainting()
+        elif fr is not None:
+            p.fillRect(self.rect(), Qt.GlobalColor.black)
+        self._paint_overlays(p)
+        p.end()

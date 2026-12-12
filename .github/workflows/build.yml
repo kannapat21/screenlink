@@ -23,7 +23,7 @@ env:
   # UxPlay 1.74 (master): has a built-in mDNS responder, so Windows needs no Bonjour install.
   UXPLAY_REPO: https://github.com/FDH2/UxPlay.git
   UXPLAY_REF: 3af5c2367ee966968195a76e4494d4a540ec00ed
-  SCREENLINK_VERSION: "2.3.0"
+  SCREENLINK_VERSION: "2.4.0"
 
 jobs:
   windows:

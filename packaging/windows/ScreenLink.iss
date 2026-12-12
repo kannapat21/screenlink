@@ -2,7 +2,7 @@
 ; Built by CI:  iscc packaging\windows\ScreenLink.iss
 #define AppVersion GetEnv("SCREENLINK_VERSION")
 #if AppVersion == ""
-  #define AppVersion "2.3.0"
+  #define AppVersion "2.4.0"
 #endif
 
 [Setup]
