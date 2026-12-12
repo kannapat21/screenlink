@@ -23,7 +23,7 @@ env:
   # UxPlay 1.74 (master): has a built-in mDNS responder, so Windows needs no Bonjour install.
   UXPLAY_REPO: https://github.com/FDH2/UxPlay.git
   UXPLAY_REF: 3af5c2367ee966968195a76e4494d4a540ec00ed
-  SCREENLINK_VERSION: "2.2.0"
+  SCREENLINK_VERSION: "2.3.0"
 
 jobs:
   windows:
@@ -75,6 +75,11 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install -r requirements.txt
+          $env:QT_QPA_PLATFORM = "offscreen"
+          python tools/test_rtp.py; if ($LASTEXITCODE) { exit 1 }
+          python tools/test_audio.py; if ($LASTEXITCODE) { exit 1 }
+          python tools/test_decoder.py; if ($LASTEXITCODE) { exit 1 }
+          Remove-Item Env:QT_QPA_PLATFORM
           pyinstaller packaging/screenlink.spec --noconfirm
           Copy-Item LICENSE dist/ScreenLink/
           Compress-Archive -Path dist/ScreenLink -DestinationPath dist/ScreenLink-windows.zip

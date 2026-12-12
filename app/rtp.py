@@ -31,6 +31,7 @@ class Depacketizer:
     """RFC 6184 (H.264) and RFC 7798 (H.265) depacketizer, single session."""
 
     def __init__(self):
+        self.lost = 0
         self.reset()
 
     def reset(self):
@@ -88,6 +89,9 @@ class Depacketizer:
         out = []
         if self.last_seq is not None and seq != (self.last_seq + 1) & 0xFFFF:
             self.fu_ok = False          # lost a fragment: drop the partial NAL
+            gap = (seq - self.last_seq - 1) & 0xFFFF
+            if gap < 1000:
+                self.lost += gap
         self.last_seq = seq
 
         if self.ts is not None and ts != self.ts and self.nals:
@@ -95,7 +99,9 @@ class Depacketizer:
         self.ts = ts
 
         if self.codec is None:
-            self.codec = self._detect(payload)
+            # after a pause the stream simply continues: if this packet alone doesn't
+            # say which codec it is, it is still the one we were decoding
+            self.codec = self._detect(payload) or self.prev_codec
             if self.codec is None:
                 return out
             if self.codec != self.prev_codec:
@@ -174,6 +180,18 @@ class Depacketizer:
         return [(self.codec, b"".join(START + n for n in nals), key)]
 
 
+def set_rcvbuf(sock, size):
+    """Big receive buffer so a burst (a keyframe is hundreds of packets) is never lost while
+    Python is busy elsewhere. macOS refuses sizes above its limit, so step down."""
+    while size >= 256 * 1024:
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, size)
+            return size
+        except OSError:
+            size //= 2
+    return 0
+
+
 class RtpReceiver:
     """UDP listener on localhost. Calls on_unit(codec, annexb, key) from its thread."""
 
@@ -185,7 +203,7 @@ class RtpReceiver:
         self.packets = 0
         self._stop = threading.Event()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 * 1024 * 1024)
+        set_rcvbuf(self.sock, 8 * 1024 * 1024)
         self.sock.bind(("127.0.0.1", port))
         self.sock.settimeout(0.5)
         self.thread = threading.Thread(target=self._run, daemon=True)

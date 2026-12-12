@@ -10,9 +10,9 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QIcon, QKeySequence
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout,
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QPushButton,
                                QScrollArea, QSlider, QToolButton, QVBoxLayout, QWidget)
 
@@ -24,36 +24,136 @@ from rtp import RtpReceiver  # noqa: E402
 from video import Decoder, VideoWidget  # noqa: E402
 import netinfo  # noqa: E402
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 DEFAULTS = {"name": "ScreenLink", "resolution": "1080p", "fps": 60, "codec": "h264",
             "audio": True, "av_offset": 0, "network": "auto", "lang": default_lang()}
 
+ACCENT = "#6c8cff"
+
 STYLE = """
-QMainWindow, QWidget#root { background: #0e1116; }
-QWidget { color: #e8edf3; font-size: 13px; }
-QFrame#bar { background: #161b22; border-bottom: 1px solid #252c36; }
-QFrame#panel { background: #161b22; border-left: 1px solid #252c36; }
-QLabel#title { font-size: 16px; font-weight: 700; }
-QLabel#muted, QLabel#hint { color: #8b96a5; }
-QLabel#hint { font-size: 11px; }
-QLabel#pill { border-radius: 11px; padding: 3px 12px; font-weight: 600; }
-QComboBox, QLineEdit { background: #0f141a; border: 1px solid #2a313c; border-radius: 8px; padding: 5px 8px; }
-QComboBox QAbstractItemView { background: #161b22; selection-background-color: #2a313c; }
-QPushButton, QToolButton { background: #2a313c; border: 0; border-radius: 8px; padding: 6px 12px; }
-QPushButton:hover, QToolButton:hover { background: #343c48; }
-QPushButton#primary { background: #4f8cff; color: white; font-weight: 600; }
-QPushButton#primary:hover { background: #5f98ff; }
-QToolButton:checked { background: #4f8cff; color: white; }
-QPlainTextEdit { background: #0b0e12; border: 1px solid #252c36; border-radius: 8px; font-family: monospace; font-size: 11px; color: #b9c3cf; }
-QCheckBox::indicator { width: 16px; height: 16px; }
+QMainWindow, QWidget#root { background: #0a0d13; }
+QWidget { color: #eef2f7; font-size: 13px; }
+QToolTip { background: #1a2130; color: #eef2f7; border: 1px solid #2a3344; padding: 6px 8px; border-radius: 6px; }
+
+QFrame#bar { background: #0f131b; border-bottom: 1px solid #1c2330; }
+QLabel#brand { font-size: 15px; font-weight: 700; letter-spacing: 0.2px; }
+QLabel#stats { color: #8a94a6; font-size: 12px; }
+QLabel#pill { border-radius: 13px; padding: 4px 12px 4px 10px; font-weight: 600; font-size: 12px; }
+
+QPushButton, QToolButton { background: #1a2130; border: 1px solid #252e3f; border-radius: 9px;
+    padding: 6px 12px; color: #dfe6f0; }
+QPushButton:hover, QToolButton:hover { background: #222a3b; border-color: #303a4f; }
+QPushButton:pressed, QToolButton:pressed { background: #161c28; }
+QPushButton#primary { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #6c8cff, stop:1 #8b6dff);
+    border: 0; color: white; font-weight: 700; padding: 10px 14px; border-radius: 10px; }
+QPushButton#primary:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7d9aff, stop:1 #9a7fff); }
+QToolButton#gear:checked { background: #26315a; border-color: #6c8cff; color: white; }
+QToolButton#ghost { background: transparent; border: 0; color: #8a94a6; padding: 4px 8px; }
+QToolButton#ghost:hover { color: #eef2f7; background: #1a2130; }
+
+QFrame#seg { background: #141a25; border: 1px solid #232b3b; border-radius: 9px; }
+QToolButton#segbtn { background: transparent; border: 0; border-radius: 7px; padding: 4px 10px;
+    color: #8a94a6; font-weight: 600; font-size: 12px; }
+QToolButton#segbtn:checked { background: #26315a; color: white; }
+
+QFrame#panel { background: #0f131b; border-left: 1px solid #1c2330; }
+QScrollArea, QWidget#panelBody { background: transparent; }
+QLabel#panelTitle { font-size: 17px; font-weight: 700; }
+QFrame#section { background: #141a25; border: 1px solid #1f2736; border-radius: 14px; }
+QLabel#sectionTitle { color: #8ea2ff; font-size: 11px; font-weight: 700; }
+QLabel#field { color: #c9d2de; font-weight: 600; }
+QLabel#hint { color: #7d889b; font-size: 11px; }
+QLabel#value { color: #b8c6ff; font-weight: 700; }
+QFrame#footer { background: #0f131b; border-top: 1px solid #1c2330; }
+
+QComboBox, QLineEdit { background: #0d1118; border: 1px solid #252e3f; border-radius: 9px; padding: 7px 10px;
+    selection-background-color: #34408a; }
+QComboBox:hover, QLineEdit:hover { border-color: #34405a; }
+QComboBox:focus, QLineEdit:focus { border-color: #6c8cff; }
+QComboBox::drop-down { border: 0; width: 26px; }
+QComboBox QAbstractItemView { background: #141a25; border: 1px solid #252e3f; selection-background-color: #26315a;
+    outline: 0; padding: 4px; }
+
+QSlider::groove:horizontal { height: 6px; background: #232b3b; border-radius: 3px; }
+QSlider::sub-page:horizontal { background: #6c8cff; border-radius: 3px; }
+QSlider::handle:horizontal { background: white; width: 16px; height: 16px; margin: -5px 0; border-radius: 8px; }
+
+QPlainTextEdit { background: #0a0d13; border: 1px solid #1f2736; border-radius: 10px; font-family: Consolas, Menlo, monospace;
+    font-size: 11px; color: #aab4c3; padding: 4px; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: #2a3344; border-radius: 4px; min-height: 30px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QMenu { background: #141a25; border: 1px solid #252e3f; border-radius: 10px; padding: 6px; }
+QMenu::item { padding: 7px 18px; border-radius: 6px; }
+QMenu::item:selected { background: #26315a; }
 """
 
 PILL = {
-    "streaming": ("#173d2a", "#2fbf71"),
-    "waiting": ("#1b2a45", "#7fa9ff"),
-    "lost": ("#45331a", "#f0a63a"),
-    "error": ("#451c1a", "#ff7b72"),
+    "streaming": ("rgba(61,220,151,0.14)", "#3ddc97"),
+    "waiting": ("rgba(108,140,255,0.15)", "#9fb3ff"),
+    "lost": ("rgba(255,181,71,0.15)", "#ffb547"),
+    "error": ("rgba(255,107,107,0.15)", "#ff8a8a"),
 }
+
+
+class Switch(QCheckBox):
+    """iOS-style on/off switch (a QCheckBox underneath)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumHeight(28)
+
+    def sizeHint(self):
+        fm = self.fontMetrics()
+        return QSize(52 + fm.horizontalAdvance(self.text()), max(28, fm.height() + 8))
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        h = 22
+        w = 40
+        y = (self.height() - h) / 2
+        track = QRectF(0, y, w, h)
+        on = self.isChecked()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(ACCENT) if on else QColor("#2a3344"))
+        p.drawRoundedRect(track, h / 2, h / 2)
+        p.setBrush(QColor("white"))
+        d = h - 6
+        p.drawEllipse(QRectF(w - d - 3 if on else 3, y + 3, d, d))
+        p.setPen(QColor("#eef2f7"))
+        p.drawText(QRectF(w + 12, 0, self.width() - w - 12, self.height()),
+                   int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
+                   self.text())
+        p.end()
+
+
+def arrow_style():
+    """Style sheets can only show a drop-down arrow from an image file: draw one."""
+    from PySide6.QtGui import QPen, QPixmap
+    try:
+        path = data_dir() / "ui-arrow.png"
+        pm = QPixmap(24, 16)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor("#8a94a6"), 2.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.drawPolyline([QPointF(5, 5), QPointF(12, 11), QPointF(19, 5)])
+        p.end()
+        pm.save(str(path))
+        url = path.as_posix()
+        return ("QComboBox::down-arrow { image: url(\"%s\"); width: 12px; height: 8px; }"
+                "QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right;"
+                " width: 28px; border: 0; }" % url)
+    except Exception:
+        return ""
 
 
 class SettingsStore:
@@ -83,7 +183,7 @@ class MainWindow(QMainWindow):
         self.resize(1280, 760)
 
         # video pipeline: UxPlay --RTP--> RtpReceiver --> Decoder --> VideoWidget
-        self.decoder = Decoder()
+        self.decoder = Decoder(on_log=self.log_line.emit)
         self.src_size = (0, 0)
         self.decoder.frame_ready.connect(lambda img, w, h: setattr(self, "src_size", (w, h)))
         self.rtp = self._open_rtp()
@@ -136,8 +236,13 @@ class MainWindow(QMainWindow):
         playing_audio = self.audio.enabled and self.audio.stream is not None
         audio_path = self.audio.path_latency_ms if playing_audio else 0.0
         rel = audio_path - self.decoder.decode_ms - user     # how much later video must be
-        self.video.delay_ms = max(0.0, rel)
-        self.audio.set_extra_delay(max(0.0, -rel) if playing_audio else 0.0)
+        # follow changes smoothly: a jumpy delay makes the picture stutter and makes
+        # the audio buffer correct itself all the time
+        want_video = max(0.0, rel)
+        self.video.delay_ms += (want_video - self.video.delay_ms) * 0.3
+        extra = max(0.0, -rel) if playing_audio else 0.0
+        if abs(extra - self.audio.jb.extra_ms) > 5 or extra == 0.0:
+            self.audio.set_extra_delay(extra)
 
     # -- UI --------------------------------------------------------------------------
     def _build_ui(self):
@@ -148,29 +253,41 @@ class MainWindow(QMainWindow):
 
         self.bar = QFrame(objectName="bar")
         b = QHBoxLayout(self.bar)
-        b.setContentsMargins(14, 8, 14, 8)
-        b.setSpacing(12)
+        b.setContentsMargins(16, 10, 12, 10)
+        b.setSpacing(10)
         logo = QLabel()
         icon = base_dir() / "app" / "icon.png"
         if icon.exists():
-            logo.setPixmap(QIcon(str(icon)).pixmap(28, 28))
+            logo.setPixmap(QIcon(str(icon)).pixmap(26, 26))
         b.addWidget(logo)
-        b.addWidget(QLabel("ScreenLink", objectName="title"))
+        b.addWidget(QLabel("ScreenLink", objectName="brand"))
+        b.addSpacing(6)
         self.pill = QLabel(objectName="pill")
         b.addWidget(self.pill)
-        self.stats = QLabel(objectName="muted")
+        self.stats = QLabel(objectName="stats")
         b.addWidget(self.stats)
         b.addStretch(1)
-        self.lang_box = QComboBox()
-        self.lang_box.addItem("ไทย", "th")
-        self.lang_box.addItem("English", "en")
-        self.lang_box.setCurrentIndex(0 if self.s["lang"] == "th" else 1)
-        self.lang_box.currentIndexChanged.connect(self._lang_changed)
-        b.addWidget(self.lang_box)
+
+        seg = QFrame(objectName="seg")
+        sl = QHBoxLayout(seg)
+        sl.setContentsMargins(3, 3, 3, 3)
+        sl.setSpacing(2)
+        self.lang_group = QButtonGroup(self)
+        for code, label in (("th", "ไทย"), ("en", "EN")):
+            btn = QToolButton(objectName="segbtn", checkable=True, text=label)
+            btn.setChecked(self.s["lang"] == code)
+            btn.setProperty("lang", code)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.lang_group.addButton(btn)
+            sl.addWidget(btn)
+        self.lang_group.buttonClicked.connect(self._lang_changed)
+        b.addWidget(seg)
         self.clean_btn = QPushButton()
+        self.clean_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clean_btn.clicked.connect(lambda: self._set_clean(True))
         b.addWidget(self.clean_btn)
-        self.settings_btn = QToolButton(checkable=True)
+        self.settings_btn = QToolButton(objectName="gear", checkable=True)
+        self.settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.settings_btn.toggled.connect(lambda on: self.panel.setVisible(on))
         b.addWidget(self.settings_btn)
         v.addWidget(self.bar)
@@ -179,6 +296,8 @@ class MainWindow(QMainWindow):
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
         self.video = VideoWidget(self.decoder)
+        if icon.exists():
+            self.video.icon = QIcon(str(icon)).pixmap(72, 72)
         self.video.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.video.customContextMenuRequested.connect(self._context_menu)
         self.video.mouseDoubleClickEvent = lambda e: self._toggle_fullscreen()
@@ -195,24 +314,80 @@ class MainWindow(QMainWindow):
             a.triggered.connect(fn)
             self.addAction(a)
 
+    def _section(self, parent_layout):
+        box = QFrame(objectName="section")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(16, 14, 16, 16)
+        lay.setSpacing(8)
+        title = QLabel(objectName="sectionTitle")
+        lay.addWidget(title)
+        parent_layout.addWidget(box)
+        return lay, title
+
+    def _field(self, lay, widget, key=None, hint=None):
+        if key:
+            lbl = QLabel(objectName="field")
+            self.lbl[key] = lbl
+            lay.addSpacing(2)
+            lay.addWidget(lbl)
+        lay.addWidget(widget)
+        if hint is not None:
+            lay.addWidget(hint)
+
     def _build_panel(self):
         panel = QFrame(objectName="panel")
-        v = QVBoxLayout(panel)
-        v.setContentsMargins(18, 16, 18, 16)
-        v.setSpacing(10)
-        self.panel_title = QLabel(objectName="title")
-        v.addWidget(self.panel_title)
-        form = QFormLayout()
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
-        form.setVerticalSpacing(6)
+        panel.setFixedWidth(372)
+        outer = QVBoxLayout(panel)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
+        head = QHBoxLayout()
+        head.setContentsMargins(20, 16, 12, 8)
+        self.panel_title = QLabel(objectName="panelTitle")
+        head.addWidget(self.panel_title)
+        head.addStretch(1)
+        close = QToolButton(objectName="ghost", text="✕")
+        close.setCursor(Qt.CursorShape.PointingHandCursor)
+        close.clicked.connect(lambda: self.settings_btn.setChecked(False))
+        head.addWidget(close)
+        outer.addLayout(head)
+
+        body = QWidget(objectName="panelBody")
+        v = QVBoxLayout(body)
+        v.setContentsMargins(16, 4, 16, 16)
+        v.setSpacing(12)
+        self.lbl = {}
+        self.sec = {}
+
+        # connection
+        lay, self.sec["connection"] = self._section(v)
         self.name_edit = QLineEdit(self.s["name"])
+        self._field(lay, self.name_edit, "name")
+        self.net_box = QComboBox()
+        self._fill_networks()
+        self.net_hint = QLabel(objectName="hint", wordWrap=True)
+        self._field(lay, self.net_box, "network", self.net_hint)
+        self.fw_btn = QPushButton()
+        self.fw_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.fw_btn.clicked.connect(self._fix_firewall)
+        self.fw_note = QLabel(objectName="hint", wordWrap=True)
+        if sys.platform == "win32":
+            lay.addSpacing(4)
+            lay.addWidget(self.fw_btn)
+            lay.addWidget(self.fw_note)
+        else:
+            self.fw_btn.hide()
+            self.fw_note.hide()
+
+        # picture
+        lay, self.sec["picture"] = self._section(v)
         self.res_box = QComboBox()
-        for k, label in (("720p", "720p (1280×720)"), ("1080p", "1080p (1920×1080)"),
-                         ("1440p", "1440p (2560×1440)"), ("4k", "4K (3840×2160)")):
+        for k, label in (("720p", "720p · 1280×720"), ("1080p", "1080p · 1920×1080"),
+                         ("1440p", "1440p · 2560×1440"), ("4k", "4K · 3840×2160")):
             self.res_box.addItem(label, k)
         self.res_box.setCurrentIndex(max(0, self.res_box.findData(self.s["resolution"])))
+        self.res_hint = QLabel(objectName="hint", wordWrap=True)
+        self._field(lay, self.res_box, "resolution", self.res_hint)
         self.fps_box = QComboBox()
         self.fps_box.addItem("60 fps", 60)
         self.fps_box.addItem("30 fps", 30)
@@ -221,30 +396,36 @@ class MainWindow(QMainWindow):
         self.codec_box.addItem("H.264", "h264")
         self.codec_box.addItem("H.265 / HEVC", "hevc")
         self.codec_box.setCurrentIndex(0 if self.s["codec"] == "h264" else 1)
-        self.audio_chk = QCheckBox()
-        self.audio_chk.setChecked(bool(self.s["audio"]))
-        self.net_box = QComboBox()
-        self._fill_networks()
-
-        self.lbl = {k: QLabel() for k in ("name", "resolution", "fps", "codec", "network")}
-        self.res_hint = QLabel(objectName="hint", wordWrap=True)
+        pair = QHBoxLayout()
+        pair.setSpacing(10)
+        for key, box in (("fps", self.fps_box), ("codec", self.codec_box)):
+            col = QVBoxLayout()
+            col.setSpacing(6)
+            lbl = QLabel(objectName="field")
+            self.lbl[key] = lbl
+            col.addWidget(lbl)
+            col.addWidget(box)
+            pair.addLayout(col, 1)
+        lay.addSpacing(2)
+        lay.addLayout(pair)
         self.codec_hint = QLabel(objectName="hint", wordWrap=True)
-        form.addRow(self.lbl["name"], self.name_edit)
-        form.addRow(self.lbl["resolution"], self.res_box)
-        form.addRow(self.res_hint)
-        form.addRow(self.lbl["fps"], self.fps_box)
-        form.addRow(self.lbl["codec"], self.codec_box)
-        form.addRow(self.codec_hint)
-        form.addRow(self.lbl["network"], self.net_box)
-        self.net_hint = QLabel(objectName="hint", wordWrap=True)
-        form.addRow(self.net_hint)
-        v.addLayout(form)
-        v.addWidget(self.audio_chk)
-        self.audio_chk.toggled.connect(self._audio_toggled)
+        lay.addWidget(self.codec_hint)
 
-        self.sync_title = QLabel()
-        v.addWidget(self.sync_title)
+        # sound
+        lay, self.sec["sound"] = self._section(v)
+        self.audio_chk = Switch()
+        self.audio_chk.setChecked(bool(self.s["audio"]))
+        self.audio_chk.toggled.connect(self._audio_toggled)
+        lay.addWidget(self.audio_chk)
+        lay.addSpacing(4)
         row = QHBoxLayout()
+        self.sync_title = QLabel(objectName="field")
+        row.addWidget(self.sync_title, 1)
+        self.sync_value = QLabel(objectName="value")
+        row.addWidget(self.sync_value)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        row.setSpacing(8)
         self.sync_slider = QSlider(Qt.Orientation.Horizontal)
         self.sync_slider.setRange(-300, 300)
         self.sync_slider.setSingleStep(5)
@@ -253,70 +434,80 @@ class MainWindow(QMainWindow):
         self.sync_slider.valueChanged.connect(self._offset_changed)
         self.sync_slider.sliderReleased.connect(self._save_offset)
         row.addWidget(self.sync_slider, 1)
-        self.sync_value = QLabel()
-        self.sync_value.setMinimumWidth(64)
-        row.addWidget(self.sync_value)
-        self.sync_reset = QToolButton()
-        self.sync_reset.setText("0")
+        self.sync_reset = QToolButton(objectName="ghost")
+        self.sync_reset.setCursor(Qt.CursorShape.PointingHandCursor)
         self.sync_reset.clicked.connect(lambda: (self.sync_slider.setValue(0), self._save_offset()))
         row.addWidget(self.sync_reset)
-        v.addLayout(row)
+        lay.addLayout(row)
         self.sync_hint = QLabel(objectName="hint", wordWrap=True)
-        v.addWidget(self.sync_hint)
+        lay.addWidget(self.sync_hint)
 
-        self.apply_btn = QPushButton(objectName="primary")
-        self.apply_btn.clicked.connect(self._apply)
-        v.addWidget(self.apply_btn)
-        self.apply_note = QLabel(objectName="hint", wordWrap=True)
-        v.addWidget(self.apply_note)
-        self.fw_btn = QPushButton()
-        self.fw_btn.setVisible(sys.platform == "win32")
-        self.fw_btn.clicked.connect(self._fix_firewall)
-        v.addWidget(self.fw_btn)
-        self.fw_note = QLabel(objectName="hint", wordWrap=True)
-        self.fw_note.setVisible(sys.platform == "win32")
-        v.addWidget(self.fw_note)
-
-        self.log_btn = QToolButton(checkable=True)
-        self.copy_log_btn = QToolButton()
-        self.copy_log_btn.clicked.connect(self._copy_log)
+        # help
+        lay, self.sec["help"] = self._section(v)
         logrow = QHBoxLayout()
+        logrow.setSpacing(8)
+        self.log_btn = QToolButton(checkable=True)
+        self.log_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_log_btn = QToolButton()
+        self.copy_log_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_log_btn.clicked.connect(self._copy_log)
         logrow.addWidget(self.log_btn)
         logrow.addWidget(self.copy_log_btn)
         logrow.addStretch(1)
-        v.addLayout(logrow)
+        lay.addLayout(logrow)
         self.log_view = QPlainTextEdit(readOnly=True)
         self.log_view.setMaximumBlockCount(400)
         self.log_view.setMinimumHeight(220)
         self.log_view.setVisible(False)
         self.log_btn.toggled.connect(self.log_view.setVisible)
-        v.addWidget(self.log_view, 1)
-        v.addStretch(0)
+        lay.addWidget(self.log_view)
         self.about = QLabel(objectName="hint", wordWrap=True)
-        v.addWidget(self.about)
+        lay.addWidget(self.about)
+        v.addStretch(1)
+
         scroll = QScrollArea()
-        scroll.setWidget(panel)
+        scroll.setWidget(body)
         scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(340)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        return scroll
+        outer.addWidget(scroll, 1)
+
+        footer = QFrame(objectName="footer")
+        fl = QVBoxLayout(footer)
+        fl.setContentsMargins(16, 12, 16, 14)
+        fl.setSpacing(6)
+        self.apply_btn = QPushButton(objectName="primary")
+        self.apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.apply_btn.clicked.connect(self._apply)
+        fl.addWidget(self.apply_btn)
+        self.apply_note = QLabel(objectName="hint", wordWrap=True)
+        self.apply_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        fl.addWidget(self.apply_note)
+        outer.addWidget(footer)
+        return panel
 
     def t(self, key, **kw):
         return tr(self.s["lang"], key, **kw)
 
     def _retranslate(self):
+        for btn in self.lang_group.buttons():
+            btn.setChecked(btn.property("lang") == self.s["lang"])
         self.clean_btn.setText(self.t("clean"))
-        self.settings_btn.setText("⚙ " + self.t("settings"))
+        self.clean_btn.setToolTip(self.t("clean_tip"))
+        self.settings_btn.setText("⚙  " + self.t("settings"))
         self.panel_title.setText(self.t("settings"))
+        for k, w in self.sec.items():
+            w.setText(self.t("sec_" + k).upper())
         for k, l in self.lbl.items():
             l.setText(self.t(k))
         self.res_hint.setText(self.t("res_hint"))
         self.codec_hint.setText(self.t("codec_hint"))
         self.audio_chk.setText(self.t("audio"))
+        self.audio_chk.updateGeometry()
         self.apply_btn.setText(self.t("apply"))
         self.sync_title.setText(self.t("sync"))
         self.sync_hint.setText(self.t("sync_hint"))
+        self.sync_reset.setText(self.t("reset"))
         self._offset_changed(self.sync_slider.value())
         self.apply_note.setText(self.t("apply_note"))
         self.fw_note.setText(self.t("firewall"))
@@ -365,8 +556,8 @@ class MainWindow(QMainWindow):
     def _save_offset(self):
         self.store.save()
 
-    def _lang_changed(self):
-        self.s["lang"] = self.lang_box.currentData()
+    def _lang_changed(self, btn):
+        self.s["lang"] = btn.property("lang")
         self.store.save()
         self._retranslate()
 
@@ -405,7 +596,7 @@ class MainWindow(QMainWindow):
     def _context_menu(self, pos):
         m = QMenu(self)
         m.addAction(self.t("clean"), lambda: self._set_clean(self.bar.isVisible()))
-        m.addAction("Fullscreen (F11)", self._toggle_fullscreen)
+        m.addAction(self.t("fullscreen"), self._toggle_fullscreen)
         m.exec(self.video.mapToGlobal(pos))
 
     # -- status ------------------------------------------------------------------------
@@ -449,23 +640,37 @@ class MainWindow(QMainWindow):
         else:
             self.stats.setText("")
         self.video.set_banner(self.t("lost_banner", name=name) if state == "lost" else "")
+        self._log_health(now)
         if state == "error" and not self.no_engine and self.engine.crash_code is not None:
             from airplay import explain_exit
-            self.video.set_overlay(self.t("engine_crash"),
-                                   [self.t("engine_crash_hint"), explain_exit(self.engine.crash_code)])
+            self.video.set_overlay(self.t("engine_crash"), kind="error",
+                                   notes=[(self.t("engine_crash_hint"), "bad"),
+                                          (explain_exit(self.engine.crash_code), "muted")])
             return
-        lines = [self.t("how1"), self.t("how2"), self.t("how3", name=self.engine.advertised_name()), ""]
+        steps = [self.t("how1"), self.t("how2"), self.t("how3", name=self.engine.advertised_name())]
+        notes = []
         if not self.no_engine and self.engine.lan:
             ip = self.engine.lan[1]
             if self.engine.mdns_ok:
-                lines.append(self.t("net_ok", ip=ip))
+                notes.append((self.t("net_ok", ip=ip), "good"))
             elif self.engine.mdns_ok is False:
-                lines.append(self.t("net_bad", ip=ip))
+                notes.append((self.t("net_bad", ip=ip), "warn"))
             if sys.platform == "win32":
-                lines.append(self.t("net_fw"))
-            lines.append("")
-        lines.append(self.t("how4"))
-        self.video.set_overlay(self.t("how_title"), lines)
+                notes.append((self.t("net_fw"), "muted"))
+        self.video.set_overlay(self.t("how_title"), steps, notes, footer=self.t("how4"),
+                               subtitle=self.t("how_sub"))
+
+    def _log_health(self, now):
+        """Every 30 s while mirroring, note anything that went wrong (for Copy log)."""
+        if now - getattr(self, "_health_t", 0) < 30:
+            return
+        self._health_t = now
+        h = (self.rtp.depack.lost, self.decoder.restarts, self.audio.jb.underruns)
+        if h != getattr(self, "_health", (0, 0, 0)):
+            self._health = h
+            self._append_log(time.strftime("[%H:%M:%S] ") +
+                             f"health: rtp packets lost {h[0]}, decoder restarts {h[1]}, "
+                             f"audio underruns {h[2]}, audio cushion {self.audio.jb.target_ms:.0f} ms")
 
     def closeEvent(self, e):
         self.store.save()
@@ -476,9 +681,12 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    # Python lets one thread hold the interpreter for 5 ms by default; the sound card
+    # callback must not wait that long behind the video thread (audible as crackles)
+    sys.setswitchinterval(0.001)
     app = QApplication(sys.argv)
     app.setApplicationName("ScreenLink")
-    app.setStyleSheet(STYLE)
+    app.setStyleSheet(STYLE + arrow_style())
     w = MainWindow(no_engine="--no-engine" in sys.argv)
     if "--settings" in sys.argv:
         w.settings_btn.setChecked(True)

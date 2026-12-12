@@ -20,53 +20,148 @@ BYTES_PER_FRAME = 4                       # int16 stereo
 BYTES_PER_MS = RATE * BYTES_PER_FRAME / 1000
 
 
+def _fade(pcm: bytes, fade_in: bool, frames: int = 96) -> bytes:
+    """Short linear fade at the start (in) or end (out) of a chunk: no click when the
+    sound stops for an underrun or starts again."""
+    a = array.array("h")
+    a.frombytes(pcm)
+    n = min(frames, len(a) // CHANNELS)
+    if not n:
+        return pcm
+    total = len(a) // CHANNELS
+    for i in range(n):
+        g = (i + 1) / (n + 1)
+        idx = i if fade_in else total - 1 - i
+        for c in range(CHANNELS):
+            a[idx * CHANNELS + c] = int(a[idx * CHANNELS + c] * g)
+    return a.tobytes()
+
+
+def _retime(pcm: bytes, out_frames: int) -> bytes:
+    """Squeeze or stretch a chunk by a few frames, spread evenly (about 1 %: inaudible).
+    Used to follow the iPhone's clock instead of cutting out whole pieces of sound."""
+    n = len(pcm) // BYTES_PER_FRAME
+    if n == out_frames or n == 0:
+        return pcm
+    F = BYTES_PER_FRAME
+    if out_frames < n:                         # drop frames
+        k = n - out_frames
+        step = n / k
+        parts, prev = [], 0
+        for i in range(k):
+            cut = min(n - 1, int((i + 0.5) * step))
+            parts.append(pcm[prev * F:cut * F])
+            prev = cut + 1
+        parts.append(pcm[prev * F:])
+        return b"".join(parts)
+    k = out_frames - n                         # repeat frames
+    step = n / k
+    parts, prev = [], 0
+    for i in range(k):
+        at = min(n - 1, int((i + 0.5) * step))
+        parts.append(pcm[prev * F:(at + 1) * F])
+        parts.append(pcm[at * F:(at + 1) * F])
+        prev = at + 1
+    parts.append(pcm[prev * F:])
+    return b"".join(parts)
+
+
 class JitterBuffer:
-    """Byte FIFO with a target fill level. Keeps latency bounded: if the iPhone's
-    clock runs a little fast or a burst arrives, the excess is skipped."""
+    """Byte FIFO with an adaptive target fill level.
+
+    * Starts with a small cushion (lowest delay). Every time Wi‑Fi hiccups badly enough
+      to empty it, the cushion grows a little; after a long calm stretch it shrinks
+      again. So a good network stays snappy and a busy one stops stuttering.
+    * Clock drift / bursts are absorbed by playing ~1 % faster or slower instead of
+      cutting chunks out of the sound (which was audible as crackles)."""
+
+    MIN_TARGET = 40.0
+    MAX_TARGET = 160.0
+    STEP_UP = 20.0
+    RELAX_AFTER_S = 20.0
+    STEP_DOWN = 5.0
 
     def __init__(self):
         self.buf = bytearray()
         self.lock = threading.Lock()
-        self.target_ms = 30.0              # cushion against Wi‑Fi/packet jitter
+        self.target_ms = self.MIN_TARGET   # cushion against Wi‑Fi/packet jitter
         self.extra_ms = 0.0                # deliberate audio delay (user offset)
         self.primed = False
         self.underruns = 0
         self.avg_ms = 0.0                  # smoothed fill level = real audio buffering delay
+        self._calm_since = time.monotonic()
+        self._fade_in = False
 
     @property
     def level_ms(self):
         return len(self.buf) / BYTES_PER_MS
 
+    @property
+    def want_ms(self):
+        return self.target_ms + self.extra_ms
+
     def push(self, pcm: bytes):
         with self.lock:
             self.buf += pcm
-            want = self.target_ms + self.extra_ms
-            limit = want + 80                  # never let more than ~80 ms pile up
-            if self.level_ms > limit:
+            want = self.want_ms
+            if self.level_ms > want + 200:
+                # a big pile-up (e.g. after the PC stalled): jump back to the target once
                 drop = int((self.level_ms - want) * BYTES_PER_MS) // BYTES_PER_FRAME * BYTES_PER_FRAME
                 del self.buf[:drop]
+                self.avg_ms = self.level_ms
+                self._fade_in = True
             if not self.primed and self.level_ms >= want:
                 self.primed = True
+                self._fade_in = True
+                self.avg_ms = self.level_ms
 
     def pull(self, nbytes: int) -> bytes:
         with self.lock:
-            if not self.primed or len(self.buf) < nbytes:
-                if self.primed:
-                    self.underruns += 1
-                    self.primed = False        # refill the cushion before resuming
+            now = time.monotonic()
+            if not self.primed:
                 return b"\x00" * nbytes
-            # Keep the real delay at the target: if data has been sitting above it
-            # for a while (sender bursts, clock drift), skip the surplus.
-            want = self.target_ms + self.extra_ms
-            self.avg_ms = 0.98 * self.avg_ms + 0.02 * self.level_ms
-            if self.avg_ms > want + 12:
-                surplus = int((self.avg_ms - want) * BYTES_PER_MS) // BYTES_PER_FRAME * BYTES_PER_FRAME
+            if len(self.buf) < nbytes:
+                # ran dry: play what is left (faded out), then refill a bigger cushion
+                left = len(self.buf) // BYTES_PER_FRAME * BYTES_PER_FRAME
+                tail = _fade(bytes(self.buf[:left]), fade_in=False) if left else b""
+                self.buf.clear()
+                self.underruns += 1
+                self.primed = False
+                self.target_ms = min(self.MAX_TARGET, self.target_ms + self.STEP_UP)
+                self._calm_since = now
+                return tail + b"\x00" * (nbytes - len(tail))
+            if now - self._calm_since > self.RELAX_AFTER_S and self.target_ms > self.MIN_TARGET:
+                self.target_ms = max(self.MIN_TARGET, self.target_ms - self.STEP_DOWN)
+                self._calm_since = now
+            want = self.want_ms
+            self.avg_ms = 0.97 * self.avg_ms + 0.03 * self.level_ms
+            diff = self.avg_ms - want
+            frames = nbytes // BYTES_PER_FRAME
+            k = max(1, frames // 100)
+            if diff > 80:
+                # far too much queued (the user just moved the sync slider): skip once
+                surplus = int(diff * BYTES_PER_MS) // BYTES_PER_FRAME * BYTES_PER_FRAME
                 surplus = min(surplus, max(0, len(self.buf) - nbytes))
                 del self.buf[:surplus]
                 self.avg_ms = self.level_ms
-            out = bytes(self.buf[:nbytes])
-            del self.buf[:nbytes]
-            return out
+                self._fade_in = True
+                take = frames
+            elif diff > 6:
+                take = frames + k              # a little too much queued: play 1 % faster
+            elif diff < -6 and len(self.buf) > nbytes:
+                take = frames - k              # a little too little: play 1 % slower
+            else:
+                take = frames
+            take_b = min(len(self.buf), take * BYTES_PER_FRAME)
+            chunk = bytes(self.buf[:take_b])
+            del self.buf[:take_b]
+            out = _retime(chunk, frames)
+            if self._fade_in:
+                out = _fade(out, fade_in=True)
+                self._fade_in = False
+            if len(out) < nbytes:
+                out += b"\x00" * (nbytes - len(out))
+            return out[:nbytes]
 
     def clear(self):
         with self.lock:
@@ -109,7 +204,10 @@ class AudioPlayer:
         self.error = ""
         self._stop = threading.Event()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
+        try:
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
+        except OSError:
+            pass
         self.sock.bind(("127.0.0.1", port))
         self.sock.settimeout(0.5)
         threading.Thread(target=self._rx, daemon=True).start()
@@ -154,7 +252,9 @@ class AudioPlayer:
                 pkt = self.sock.recv(65536)
             except socket.timeout:
                 # stream idle for a while: release the sound card, start clean next time
-                if self.stream and time.monotonic() - self.last_packet > 3:
+                # (games often go quiet for a few seconds: keep the device open meanwhile,
+                # reopening it costs time and clicks)
+                if self.stream and time.monotonic() - self.last_packet > 20:
                     self._close_stream()
                     self.jb.clear()
                 continue
